@@ -230,8 +230,8 @@ function finMissing(reqs, sec, today, s, who) {
 }
 /* beta 1.34 (Mauro, 17/12): the rule of the receipts of each department, changed in the Rules. Due: at the end of the month the money was given
    (days 0, as before) or a number of days after; when it is late: the department cannot ask, only the person who asked, or nobody is stopped */
-var FIN_RCPT_DAYS = [0, 7, 14, 30], FIN_RCPT_BLOCK = ['dept', 'person', 'none'];
-function finRcptRule(s, sec) { var x = ((s && s.rcptRules) || {})[sec] || {}; return { days: FIN_RCPT_DAYS.indexOf(x.days) >= 0 ? x.days : 0, block: FIN_RCPT_BLOCK.indexOf(x.block) >= 0 ? x.block : 'dept' }; }
+var FIN_RCPT_DAYS = [0, 7, 14, 30], FIN_RCPT_BLOCK = ['person', 'dept', 'none'];      /* beta 1.35: only the person who asked is stopped, unless the Rules say the department */
+function finRcptRule(s, sec) { var x = ((s && s.rcptRules) || {})[sec] || {}; return { days: FIN_RCPT_DAYS.indexOf(x.days) >= 0 ? x.days : 0, block: FIN_RCPT_BLOCK.indexOf(x.block) >= 0 ? x.block : 'person' }; }
 function finPayDay(q) { var p = q.pays || [], i; for (i = p.length - 1; i >= 0; i--) if (p[i].amount > 0 && p[i].date) return p[i].date; return finToday(q.paidAt || q.decidedAt || q.received || '2026-01-01T00:00:00Z'); }
 function finRcptDue(s, q) {
   var d = finPayDay(q), days = finRcptRule(s, q.section).days;
@@ -267,8 +267,8 @@ function finWhere(users, r, today) {
   }
   var w = { place: '', who: [], since: '', until: '', note: '' };
   if (r.status === 'Review') {
-    w.place = r.revLater && r.revLater > today ? 'later' : 'review'; w.who = revs(); w.until = w.place === 'later' ? r.revLater : ''; w.note = w.place === 'later' ? (r.revLaterNote || '') : '';
-    w.since = last(['New request, to review', 'New request', 'Sent again after revision', 'Sent back to the reviewer', 'Taken back by the reviewer', 'Decision undone']);
+    w.place = r.revLater && r.revLater > today ? 'later' : 'review'; w.who = revs(); w.until = w.place === 'later' ? r.revLater : ''; w.note = w.place === 'later' ? (r.revLaterNote || '') : ''; w.check = r.stage === 'S' && !!r.rev1;
+    w.since = last(['New request, to review', 'New request', 'Sent again after revision', 'Sent back to the reviewer', 'Taken back by the reviewer', 'Decision undone', 'Reviewed by the education office', 'Sent back to the education review']);
   } else if (r.status === 'To revise') { w.place = 'back'; w.since = last(['Sent back by the reviewer', 'To revise'], r.decidedAt); }
   else if (r.status === 'Waiting' || r.status === 'Next week') { w.place = r.status === 'Next week' ? 'next' : 'director'; w.since = last(['Reviewed', 'New request', 'Next week', 'Decision undone'], r.revAt || r.received); }
   else { w.place = 'done'; w.since = String(r.decidedAt || r.received || r.created || today).slice(0, 10); }
@@ -812,9 +812,9 @@ function finApply(db, u, op, nowIso, store, info) {
   if (t === 'rcpt_rule') {
     if (u.role !== 'director' && !u.admin) return fail('role');
     var rsec = String(d.section || ''), rdays = Number(d.days);
-    if (!FIN_DEPTS.some(function (x) { return x[0] === rsec; }) || FIN_RCPT_DAYS.indexOf(rdays) < 0 || FIN_RCPT_BLOCK.indexOf(d.block) < 0) return fail('fields');
+    if (!/^[A-Z]{2,4}$/.test(rsec) || FIN_RCPT_DAYS.indexOf(rdays) < 0 || FIN_RCPT_BLOCK.indexOf(d.block) < 0) return fail('fields');
     if (!s.rcptRules) s.rcptRules = {};
-    if (rdays === 0 && d.block === 'dept') delete s.rcptRules[rsec]; else s.rcptRules[rsec] = { days: rdays, block: String(d.block) };
+    if (rdays === 0 && d.block === 'person') delete s.rcptRules[rsec]; else s.rcptRules[rsec] = { days: rdays, block: String(d.block) };
     bump(s); audit('Rule of the receipts', rsec + ': ' + (rdays ? rdays + ' days' : 'end of the month') + ', ' + d.block);
     return { ok: true };
   }
@@ -1095,7 +1095,7 @@ function finApply(db, u, op, nowIso, store, info) {
     var dv = finFind(db.vouchers || [], d.id), dw = d.what, don = !!d.on;
     if (!dv || dv.cancelled) return fail('id');
     if (dw === 'dossier') {
-      if (!finRcpt(u)) return fail('role');
+      if (!finRcpt(u) && (d.on || !finPays(u))) return fail('role');
       if (don) {
         if (dv.status === 'draft') return fail('status');
         /* beta 1.26: the money of the transfers does not go through a withdrawal; the receipt goes with the voucher of the last part */
@@ -1105,8 +1105,9 @@ function finApply(db, u, op, nowIso, store, info) {
           if (dq.status !== 'Paid' && finGivenOn(db, dq, dv) < dv.lines[di].amount - 0.005) return fail('receipts');
           var dl = finVLast(db, dq); if (dl && dl.id === dv.id && !dq.receipt) return fail('receipts');
         }
-        dv.dossier = { by: u.name, at: nowIso };
-      } else { if (dv.stored) return fail('status'); delete dv.dossier; }
+        /* beta 1.35 (Mauro, 17/12): one end step. Elisabeth closes the dossier, and it is stored with it */
+        dv.dossier = { by: u.name, at: nowIso }; dv.stored = { by: u.name, at: nowIso, auto: true };
+      } else { if (dv.stored && !dv.stored.auto && !finPays(u)) return fail('status'); delete dv.dossier; delete dv.stored; }
     } else if (dw === 'stored') {
       if (!finPays(u)) return fail('role');
       if (don) { if (!dv.dossier) return fail('status'); dv.stored = { by: u.name, at: nowIso }; } else delete dv.stored;
@@ -1206,6 +1207,27 @@ function finApply(db, u, op, nowIso, store, info) {
     r.revBy = u.name; r.revAt = nowIso; r.revNote = finText(d.note, 200);
     r.status = 'Waiting'; r.note = ''; r.noteBy = ''; r.decidedBy = ''; r.decidedAt = '';
     touched(r, 'Reviewed', r.lineName + (r.rec != null ? ', recommended K' + r.rec : '') + (recm === 'no' ? ', not recommended' : '') + (nat ? ', ' + nat : '') + (just ? '. Why: ' + just : '') + (r.revNote ? '. ' + r.revNote : ''));
+    return { ok: true };
+  }
+  /* beta 1.35 (Mauro, 17/12): after the education review the social reviewer only checks the money. Checked: the request goes to the
+     Director with the education review as it is. Or it goes back to the education review, with what to change */
+  if (t === 'req_check') {
+    if (r.status !== 'Review' || r.stage !== 'S' || !r.rev1 || !r.items) return fail('status');
+    if (r.by === u.id || finRevParts(u).indexOf('S') < 0) return fail('role');
+    var cd = r.rvDraft || {};
+    if (d.back) {
+      if (!finText(d.note)) return fail('note');
+      r.stage = 'E'; r.note = finText(d.note, 200); r.noteBy = 'check'; r.checkBackBy = u.name;
+      r.rvDraft = { lines: cd.lines || r.items.map(function (it) { return it.line || ''; }), prio: r.prio || '', nature: r.rev1.nature || '', recommend: r.rev1.recommend || '', just: r.rev1.just || '', note: r.rev1.note || '', items: cd.items || null, by: r.rev1.by, at: r.rev1.at };
+      touched(r, 'Sent back to the education review', r.note);
+      return { ok: true };
+    }
+    if (!r.prio) return fail('prio');
+    r.rvItems = cd.items || null; if (r.rvItems) { r.rec = Math.round(r.rvItems.reduce(function (n, x) { return n + x.amount; }, 0) * 100) / 100; if (Math.abs(r.rec - r.amount) < 0.005) { delete r.rec; delete r.rvItems; } } else delete r.rvItems;
+    if (r.rev1.nature) r.nature = r.rev1.nature; r.revRec = r.rev1.recommend || 'yes'; r.revJust = r.rev1.just || ''; r.revNote = finText(d.note, 200) || r.rev1.note || '';
+    r.revBy = r.rev1.by; r.revAt = nowIso; r.checkBy = { by: u.name, at: nowIso }; delete r.rvDraft; delete r.revLater;
+    r.status = 'Waiting'; r.note = ''; r.noteBy = ''; r.decidedBy = ''; r.decidedAt = '';
+    touched(r, 'Money checked', u.name + (r.revNote && r.revNote !== r.rev1.note ? '. ' + r.revNote : ''));
     return { ok: true };
   }
   /* the Director changes the priority of a request still to decide (Mauro, 30/11); so does the reviewer who sent it to him,
