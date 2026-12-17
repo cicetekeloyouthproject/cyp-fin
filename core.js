@@ -432,7 +432,9 @@ var FIN_ANSWERED = [
   ['answered in beta 1.32', '', 'When you print a requisition', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
   ['answered in beta 1.32', '', 'The receipts tab should be a repostoiry', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
   ['answered in beta 1.32', '', 'The receipt option should only be available', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'you have the process wrong', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z']
+  ['answered in beta 1.32', '', 'you have the process wrong', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
+  /* beta 1.34: the 23 comments of the test of the roles, 17/12 10:50 to 12:01 in Lusaka */
+  ['answered in beta 1.34', '', '', '2026-12-17T08:45:00.000Z', '2026-12-17T10:05:00.000Z']
 ];
 function finAnswer(db, nowIso) {
   var out = [], cs = db.comments || [], i, j;
