@@ -793,6 +793,8 @@ function finApply(db, u, op, nowIso, store, info) {
     if (!u.admin) return fail('role');
     var nm = finText(d.name, 60);
     if (!d.id || !nm || FIN_ROLES.indexOf(d.role) < 0) return fail('fields');
+    /* beta 1.38: the Gmail of the person, for the sign-in with Google; one person for each address */
+    if (d.email !== undefined && String(d.email).trim()) { var dem = finMail(d.email); if (!dem) return fail('email'); for (var ei = 0; ei < db.users.length; ei++) if (db.users[ei].id !== String(d.id) && !db.users[ei].deleted && finMail(db.users[ei].email) === dem) return fail('email_taken'); }
     x = finFind(db.users, d.id);
     if (!x) { if (!d.salt || !d.cred) return fail('pin'); x = { id: String(d.id), fails: 0, lockUntil: '' }; db.users.push(x); }
     if (d.deleted && x.id === u.id) return fail('self');
@@ -803,6 +805,7 @@ function finApply(db, u, op, nowIso, store, info) {
     }
     x.name = nm; x.title = finText(d.title, 40); x.role = d.role; x.sections = (d.sections || []).map(String); x.reviews = (d.reviews || []).map(String).filter(function (p) { return p === 'S' || p === 'C' || p === 'E'; }); x.admin = !!d.admin; x.bankGo = !!d.bankGo; x.stmt = !!d.stmt; x.transfers = !!d.transfers; x.revBy = x.role === 'head' && ['S', 'C', 'E'].indexOf(d.revBy) >= 0 ? d.revBy : ''; x.active = d.active !== false && !d.deleted; if (d.deleted) x.deleted = true; else delete x.deleted;
     if (d.salt && d.cred) { x.salt = String(d.salt); x.cred = String(d.cred); x.fails = 0; x.lockUntil = ''; }
+    if (d.email !== undefined) x.email = finMail(d.email);
     /* the departments sent straight to a reviewer: one reviewer for each department, so a department ticked here leaves the others */
     var rd = []; (d.revDepts || []).slice(0, 80).forEach(function (c) { c = String(c); if (/^[A-Z]{3}$/.test(c) && rd.indexOf(c) < 0) rd.push(c); });
     x.revDepts = x.reviews.length && x.active ? rd : [];
@@ -1485,6 +1488,39 @@ function finApply(db, u, op, nowIso, store, info) {
 }
 
 /* ---- one call from a phone ---- */
+/* beta 1.38 (Mauro, 18/12): sign-in with Google on our own script, as in CYP EDU. On when the script has a Google client (googleOn).
+   The page gets an ID token from Google; the script checks it (store.googleCheck) and finds the person by the Gmail written on the person.
+   A Gmail not written yet is linked once with the PIN of that person. The session lasts 30 days, signed with a secret of the script (store.hmac).
+   An administrator can enter as another person: the records then carry "<person> (entered by <administrator>)". */
+var FIN_SESS_DAYS = 30;
+function finGoogle(store) { var g = store && store.gauth ? store.gauth() : null; return g && g.client ? g : null; }
+function finMail(e) { e = String(e || '').trim().toLowerCase(); return /^[^\s@|]+@[^\s@|]+\.[^\s@|]+$/.test(e) && e.length <= 120 ? e : ''; }
+function finByMail(db, em) { var o = []; for (var i = 0; i < db.users.length; i++) { var x = db.users[i]; if (x.active !== false && !x.deleted && em && finMail(x.email) === em) o.push(x); } return o; }
+function finGSignin(db, req, store, g, now) {
+  if (!g) return { ok: false, error: 'action' };
+  var t = store.googleCheck(String(req.idToken || '').slice(0, 4000));
+  if (!t || t.aud !== g.client || !t.verified || !(Number(t.exp) * 1000 > Date.parse(now))) return { ok: false, error: 'google' };
+  var em = finMail(t.email); if (!em) return { ok: false, error: 'google' };
+  var hits = finByMail(db, em);
+  if (!hits.length && req.user) {
+    var x = finFind(db.users, req.user);
+    if (!x || x.active === false || x.deleted) return { ok: false, error: 'user' };
+    if (x.email) return { ok: false, error: 'taken' };
+    if (x.lockUntil && now < x.lockUntil) return { ok: false, error: 'locked', until: x.lockUntil };
+    if (!req.cred || x.cred !== req.cred) return { ok: false, error: 'pin' };
+    db.rev++; x.email = em; x.rev = db.rev;
+    store.save(db, { requests: [], audit: [{ time: now, user: x.name, action: 'Google address linked', no: '', detail: em }] });
+    hits = [x];
+  }
+  if (!hits.length) return { ok: false, error: 'not_linked', email: em };
+  var until = Date.parse(now) + FIN_SESS_DAYS * 86400000, body = em + '|' + until;
+  return { ok: true, session: 'g:' + body + '|' + store.hmac(body), email: em, ids: hits.map(function (h) { return h.id; }), until: until };
+}
+function finGSession(cred, store, db, now) {
+  var t = String(cred || '').slice(2).split('|'); if (t.length !== 3) return null;
+  var body = t[0] + '|' + t[1]; if (store.hmac(body) !== t[2] || !(Number(t[1]) > Date.parse(now))) return null;
+  return finByMail(db, finMail(t[0]))[0] || null;
+}
 function finHandle(req, store) {
   if (!req || !store.key() || req.key !== store.key()) return { ok: false, error: 'key' };
   /* beta 1.33: the database was copied to the script of the project's Google account; every phone learns the new address here and goes on there by itself */
@@ -1492,7 +1528,8 @@ function finHandle(req, store) {
   var db = store.load() || finNewDb(), now = store.now(), a = req.action, i;
   function pub() { var out = []; for (var k = 0; k < db.users.length; k++) out.push(finPublicUser(db.users[k])); return out; }
 
-  if (a === 'hello') return { ok: true, empty: db.users.length === 0, users: pub(), settings: finPubSettings(db.settings, false, null), rev: db.rev, now: now };
+  var g = finGoogle(store);
+  if (a === 'hello') return { ok: true, empty: db.users.length === 0, users: pub(), settings: finPubSettings(db.settings, false, null), rev: db.rev, now: now, signin: g ? 'google' : '', client: g ? g.client : '' };
   if (a === 'first_admin') {
     if (db.users.length) return { ok: false, error: 'not_empty' };
     var nm = finText(req.name, 60);
@@ -1533,17 +1570,30 @@ function finHandle(req, store) {
     return { ok: true, ids: hits };
   }
 
-  var u = finFind(db.users, req.user);
-  if (!u || u.active === false) return { ok: false, error: 'user' };
-  if (u.lockUntil && now < u.lockUntil) return { ok: false, error: 'locked', until: u.lockUntil };
-  if (!req.cred || u.cred !== req.cred) {
-    u.fails = (u.fails || 0) + 1;
-    if (u.fails >= 5) { u.fails = 0; u.lockUntil = new Date(Date.parse(now) + 60000).toISOString(); }
-    store.save(db, { requests: [], audit: [] });
-    return { ok: false, error: 'pin' };
+  if (a === 'gsignin') return finGSignin(db, req, store, g, now);
+  var u = null, real = null, dirty = false;
+  if (g && String(req.cred || '').indexOf('g:') === 0) {
+    var sx = finGSession(req.cred, store, db, now);
+    if (!sx) return { ok: false, error: 'signin' };
+    if (sx.id === req.user) u = sx;
+    else if (sx.admin && req.as && req.as === req.user) {
+      var tg = finFind(db.users, req.user);
+      if (!tg || tg.active === false || tg.deleted) return { ok: false, error: 'user' };
+      real = sx; u = Object.create(tg); u.name = tg.name + ' (entered by ' + sx.name + ')';
+    } else return { ok: false, error: 'signin' };
+  } else if (g) return { ok: false, error: 'signin' };
+  else {
+    u = finFind(db.users, req.user);
+    if (!u || u.active === false) return { ok: false, error: 'user' };
+    if (u.lockUntil && now < u.lockUntil) return { ok: false, error: 'locked', until: u.lockUntil };
+    if (!req.cred || u.cred !== req.cred) {
+      u.fails = (u.fails || 0) + 1;
+      if (u.fails >= 5) { u.fails = 0; u.lockUntil = new Date(Date.parse(now) + 60000).toISOString(); }
+      store.save(db, { requests: [], audit: [] });
+      return { ok: false, error: 'pin' };
+    }
+    if (u.fails || u.lockUntil) { u.fails = 0; u.lockUntil = ''; dirty = true; }
   }
-  var dirty = false;
-  if (u.fails || u.lockUntil) { u.fails = 0; u.lockUntil = ''; dirty = true; }
 
   if (a === 'login') { if (dirty) store.save(db, { requests: [], audit: [] }); return { ok: true, me: finPublicUser(u), now: now }; }
   if (a === 'file_get') {
@@ -1576,6 +1626,7 @@ function finHandle(req, store) {
     if (!op || !op.id) { results.push({ id: '', ok: false, error: 'op' }); continue; }
     if (db.opIds.indexOf(op.id) >= 0) { results.push({ id: op.id, ok: true, again: true }); continue; }
     var res;
+    if (real && (op.t === 'pin' || op.t === 'sig')) { results.push({ id: op.id, ok: false, error: 'as' }); continue; }
     try { res = finApply(db, u, op, now, store, info); } catch (err) { res = { ok: false, error: 'server', detail: String(err) }; }
     res.id = op.id; results.push(res);
     db.opIds.push(op.id); if (db.opIds.length > 3000) db.opIds.splice(0, db.opIds.length - 3000);
@@ -1590,6 +1641,7 @@ function finHandle(req, store) {
   for (i = 0; i < db.users.length; i++) if ((db.users[i].rev || 0) > since) out.users.push(finPublicUser(db.users[i]));
   for (i = 0; i < db.requests.length; i++) if (db.requests[i].rev > since && finSeesRequest(u, db.requests[i])) out.requests.push(finForUser(u, db.requests[i]));
   for (i = 0; i < db.deadlines.length; i++) if (db.deadlines[i].rev > since && (finSeesAll(u) || finHasSection(u, db.deadlines[i].section))) out.deadlines.push(db.deadlines[i]);
+  if (u.admin && !real) { out.emails = {}; for (i = 0; i < db.users.length; i++) if (db.users[i].email) out.emails[db.users[i].id] = db.users[i].email; }
   if (finSeesAll(u)) for (i = 0; i < db.vouchers.length; i++) if ((db.vouchers[i].rev || 0) > since) out.vouchers.push(db.vouchers[i]);
   /* the administrator reads all the comments; the others get back their own */
   for (i = 0; i < db.comments.length; i++) if (db.comments[i].rev > since && (u.admin || db.comments[i].by === u.id)) out.comments.push(db.comments[i]);
@@ -1680,6 +1732,15 @@ function store_(look) {
     key: function () { return P.getProperty('key') || ''; },
     moved: function () { return P.getProperty('movedTo') || ''; },
     now: function () { return new Date().toISOString(); },
+    /* beta 1.38: sign-in with Google, on when googleOn has written the client ID */
+    gauth: function () { var c = P.getProperty('googleClient'); return c ? { client: c } : null; },
+    googleCheck: function (tok) {
+      if (!tok || tok.length > 4000) return null;
+      var r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(tok), { muteHttpExceptions: true });
+      if (r.getResponseCode() !== 200) return null;
+      var j = JSON.parse(r.getContentText()); return { email: j.email, aud: j.aud, exp: j.exp, verified: j.email_verified === true || j.email_verified === 'true' };
+    },
+    hmac: function (text) { var k = P.getProperty('sessionSecret'); if (!k) { k = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); P.setProperty('sessionSecret', k); } return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, k)).replace(/=+$/, ''); },
     load: function () { var t = Date.now(), id = P.getProperty('dbId'), db = id ? JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8')) : null; T_.load = Date.now() - t; LOADED_ = db; return db; },
     save: function (db, info) {
       if (look) throw NEED_LOCK_;      /* a look that has to save something: done again with the lock */
@@ -1717,7 +1778,7 @@ function doPost(e) {
       return reply_({ ok: true, rows: flush_(store_()) });
     }
     /* to look needs no lock; one phone at a time only for a change, so two changes never overwrite each other */
-    if (a === 'hello' || a === 'file_get' || a === 'login' || a === 'who' || (a === 'sync' && !n)) {
+    if (a === 'hello' || a === 'file_get' || a === 'login' || a === 'who' || a === 'gsignin' || (a === 'sync' && !n)) {
       try { res = finHandle(req, store_(true)); } catch (x) { if (x !== NEED_LOCK_) throw x; res = null; }
     }
     if (!res) { lock = LockService.getScriptLock(); lock.waitLock(25000); res = finHandle(req, store_()); }
@@ -1732,6 +1793,16 @@ function doPost(e) {
   }
 }
 function doGet(e) { return ContentService.createTextOutput('CYP FIN shared database'); }
+/* beta 1.38: sign-in with Google (Mauro, 18/12). Run googleOn once from the editor, after the app 1.38 is published:
+   from then on every phone signs in with Google; the first time each person writes the PIN once to link the Gmail.
+   The client ID is the one of the project "CYP apps" (the same as CYP EDU, for the address cicetekeloyouthproject.github.io).
+   Then Deploy > Manage deployments > edit > New version. googleOff goes back to the PIN alone. */
+function googleOn() {
+  var CLIENT_ID = '166150307011-am73tt7tuchl77ncu0dhl92jom7v6lm9.apps.googleusercontent.com';
+  props_().setProperty('googleClient', CLIENT_ID); store_().hmac('start');
+  Logger.log('Sign-in with Google is on. Deploy > Manage deployments > edit > New version.');
+}
+function googleOff() { props_().deleteProperty('googleClient'); Logger.log('Sign-in with Google is off: PIN again.'); }
 /* Night backup. A trigger of this script runs it every night (Triggers > backupNight > Time-driven > Day timer).
    It copies the database into the folder "CYP FIN night backups", next to the spreadsheet: one file for each night, none is deleted.
    The photos are not copied: they are files of their own in "CYP FIN photos". */
