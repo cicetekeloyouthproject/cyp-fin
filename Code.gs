@@ -448,7 +448,12 @@ var FIN_ANSWERED = [
   /* beta 1.36: the three comments of Chiwele, 17/12 15:02 and 18/12 09:54 and 10:02 in Lusaka */
   ['answered in beta 1.36', '', 'the information here should be feeding', '2026-12-17T12:00:00.000Z', ''],
   ['answered in beta 1.36', '', 'There are duplications', '2026-12-17T12:00:00.000Z', ''],
-  ['answered in beta 1.36', '', 'Here it should recurrence', '2026-12-17T12:00:00.000Z', '']
+  ['answered in beta 1.36', '', 'Here it should recurrence', '2026-12-17T12:00:00.000Z', ''],
+  /* beta 1.37: Elisabeth and Chiwele, 18/12 10:48 to 11:03 in Lusaka */
+  ['answered in beta 1.37', '', 'remove the options to add to drafts', '2026-12-18T08:00:00.000Z', ''],
+  ['answered in beta 1.37', '', 'I would like a sub banner in the payment vouchers', '2026-12-18T08:00:00.000Z', ''],
+  ['answered in beta 1.37', '', 'I want a sub banner with other options for from the bank', '2026-12-18T08:00:00.000Z', ''],
+  ['answered in beta 1.37', '', 'Here also put the filter to see the budgets', '2026-12-18T08:00:00.000Z', '']
 ];
 function finAnswer(db, nowIso) {
   var out = [], cs = db.comments || [], i, j;
@@ -914,7 +919,7 @@ function finApply(db, u, op, nowIso, store, info) {
     if (d.all) {
       gone = { requests: gone, vouchers: db.vouchers || [], settings: {} };
       db.vouchers = [];
-      ['weeks', 'weeksDate', 'weeksExp', 'monthExp', 'monthEur', 'monthLog', 'tranche', 'cash', 'bank', 'monthSoc', 'deposits', 'fixedPaid', 'carried'].forEach(function (k) { if (s[k] != null) { gone.settings[k] = s[k]; delete s[k]; } });
+      ['weeks', 'weeksDate', 'weeksExp', 'monthExp', 'monthEur', 'monthLog', 'tranche', 'cash', 'bank', 'monthSoc', 'deposits', 'fixedPaid', 'carried', 'deptAccts', 'deptTotals'].forEach(function (k) { if (s[k] != null) { gone.settings[k] = s[k]; delete s[k]; } });
       s.countFrom = finYear(s) + '-01-01';
     }
     for (var wi = 0; wi < db.deadlines.length; wi++) if (db.deadlines[wi].asked) { db.deadlines[wi].asked = ''; bump(db.deadlines[wi]); }
@@ -1130,6 +1135,17 @@ function finApply(db, u, op, nowIso, store, info) {
     } else return fail('fields');
     bump(dv);
     audit(dw === 'dossier' ? (don ? 'Dossier complete' : 'Dossier not complete') : (don ? 'Dossier checked and stored' : 'Dossier not stored'), 'voucher nr ' + dv.no);
+    return { ok: true };
+  }
+  /* beta 1.37 (Elisabeth, 18/12): a final voucher goes back to the drafts, until its money is taken from the bank */
+  if (t === 'voucher_reopen') {
+    if (!finVouch(u)) return fail('role');
+    var ov2 = finFind(db.vouchers || [], d.id);
+    if (!ov2 || ov2.cancelled || ov2.status === 'draft') return fail('status');
+    if (ov2.withdraw) return fail('withdrawn');
+    ov2.status = 'draft'; ov2.editBy = u.name; ov2.editAt = nowIso; bump(ov2);
+    ov2.lines.forEach(function (l) { var q = finFind(db.requests, l.id); if (q) { finVSet(db, q); touched(q, 'Payment voucher, back to draft', 'nr ' + ov2.no); } });
+    audit('Payment voucher back to draft', 'nr ' + ov2.no);
     return { ok: true };
   }
   if (t === 'voucher_cancel') {
