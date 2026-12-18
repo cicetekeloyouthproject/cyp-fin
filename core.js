@@ -99,7 +99,7 @@ function finAddMonth(s) {
 
 /* ---- people ---- */
 /* the money of the project (funding, tranches, cash) goes only to who sees everything (24/11) */
-var FIN_FIXED = [['salaries', 'Salaries'], ['statutory', 'NAPSA, PAYE, NHIMA'], ['vat', 'VAT'], ['profit', 'Tax on profit'], ['other', 'Another monthly payment']];
+var FIN_FIXED = [['salaries', 'Salaries'], ['statutory', 'NAPSA, PAYE, NHIMA'], ['vat', 'VAT'], ['profit', 'Tax on profit'], ['other', 'Another fixed payment']];
 /* beta 1.28 (Mauro, 14/12): the day of the month each fixed payment has to be paid by; Chiwele can change it */
 var FIN_FIX_DAY = { salaries: 27, statutory: 10, vat: 15, profit: 15 };
 function finFixDay(f) { var d = Number(f && f.day); return d >= 1 && d <= 31 ? d : FIN_FIX_DAY[f && f.kind] || 28; }
@@ -192,12 +192,22 @@ function finVouch(u) { return u.role === 'vouchers' || !!u.admin || (u.role === 
    then the real amount when it is paid: until then the estimate is set aside from the money free for approvals.
    Salaries are a request of Elena or Mulenga each month: their estimate is set aside until that request is approved */
 function finArr(x) { return Array.isArray(x) ? x : []; }
-function finFixDue(kind, ym) { return kind !== 'profit' || ['04', '08', '12'].indexOf(String(ym).slice(5, 7)) >= 0; }
+/* beta 1.36 (Chiwele, 18/12): a fixed payment repeats like a meeting in Outlook: every 1 to 12 months, from a first month.
+   Without a repeat of its own, tax on profit is due in April, August and December, the others every month */
+function finFixDue(f, ym) {
+  var kind = typeof f === 'string' ? f : f && f.kind, ev = f && typeof f === 'object' ? Number(f.every) || 0 : 0, from = f && typeof f === 'object' ? String(f.from || '') : '';
+  if (ev >= 1) {
+    if (!/^\d{4}-\d{2}$/.test(from)) return ev === 1;
+    var mo = function (x) { return Number(String(x).slice(0, 4)) * 12 + Number(String(x).slice(5, 7)) - 1; }, k = mo(ym) - mo(from);
+    return k >= 0 && k % ev === 0;
+  }
+  return kind !== 'profit' || ['04', '08', '12'].indexOf(String(ym).slice(5, 7)) >= 0;
+}
 function finFixPaid(s, id, ym) { return finArr(s.fixedPaid).filter(function (x) { return x.item === id && x.month === ym; })[0] || null; }
 function finSalReqs(db, acct, ym) { return (db.requests || []).filter(function (q) { return q.salary === ym && finAcct(q.section) === acct && (q.status === 'Approved' || q.status === 'Paid'); }); }
 function finFixLeft(db, f, ym) {
   var s = db.settings || {};
-  if (!finFixDue(f.kind, ym) || finFixPaid(s, f.id, ym)) return 0;
+  if (!finFixDue(f, ym) || finFixPaid(s, f.id, ym)) return 0;
   if (f.kind !== 'salaries') return f.est || 0;
   var q = finSalReqs(db, f.acct, ym); if (q.some(function (x) { return x.status === 'Paid'; })) return 0;
   return Math.max(0, Math.round(((f.est || 0) - q.reduce(function (n, x) { return n + x.amount; }, 0)) * 100) / 100);
@@ -434,7 +444,11 @@ var FIN_ANSWERED = [
   ['answered in beta 1.32', '', 'The receipt option should only be available', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
   ['answered in beta 1.32', '', 'you have the process wrong', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
   /* beta 1.34: the 23 comments of the test of the roles, 17/12 10:50 to 12:01 in Lusaka */
-  ['answered in beta 1.34', '', '', '2026-12-17T08:45:00.000Z', '2026-12-17T10:05:00.000Z']
+  ['answered in beta 1.34', '', '', '2026-12-17T08:45:00.000Z', '2026-12-17T10:05:00.000Z'],
+  /* beta 1.36: the three comments of Chiwele, 17/12 15:02 and 18/12 09:54 and 10:02 in Lusaka */
+  ['answered in beta 1.36', '', 'the information here should be feeding', '2026-12-17T12:00:00.000Z', ''],
+  ['answered in beta 1.36', '', 'There are duplications', '2026-12-17T12:00:00.000Z', ''],
+  ['answered in beta 1.36', '', 'Here it should recurrence', '2026-12-17T12:00:00.000Z', '']
 ];
 function finAnswer(db, nowIso) {
   var out = [], cs = db.comments || [], i, j;
@@ -941,6 +955,8 @@ function finApply(db, u, op, nowIso, store, info) {
       if (!fx) { fx = { id: String(d.id), acct: String(d.acct), kind: d.kind }; fl.push(fx); }
       if (fx.kind === 'other' && finText(d.name, 60)) fx.name = finText(d.name, 60);
       if (d.day != null && d.day !== '') { var fdy = Number(d.day); if (!(fdy >= 1 && fdy <= 31 && fdy === Math.floor(fdy))) return fail('fields'); fx.day = fdy; }
+      if (d.every != null && d.every !== '') { var fev = Number(d.every); if (!(fev >= 1 && fev <= 12 && fev === Math.floor(fev))) return fail('fields'); fx.every = fev; }
+      if (d.from != null && d.from !== '') { if (!/^\d{4}-\d{2}$/.test(String(d.from)) || Number(String(d.from).slice(5, 7)) < 1 || Number(String(d.from).slice(5, 7)) > 12) return fail('fields'); fx.from = String(d.from); }
       fx.est = fe; fx.by = u.name; fx.at = nowIso; bump(fs); audit('Fixed payment estimate', fx.acct + ' ' + fx.kind + ' K' + fe);
       return { ok: true };
     }
