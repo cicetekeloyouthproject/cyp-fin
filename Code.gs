@@ -1786,7 +1786,7 @@ function doPost(e) {
     var td = LOADED_ && LOADED_.sheetTodo;
     if (res && res.ok && (T_.todo || (td && Date.now() - Date.parse(td.at) > 60000))) res.todo = true;
     return reply_(res);
-  } catch (err) { return reply_({ ok: false, error: 'server', detail: String(err) }); }
+  } catch (err) { console.error(String(err)); return reply_({ ok: false, error: 'server', detail: String(err) }); }
   finally {
     if (lock) { try { lock.releaseLock(); } catch (x) {} }
     try { console.log(JSON.stringify({ action: a, ops: n, lock: !!lock, load: T_.load, save: T_.save, kb: T_.kb, ms: Date.now() - t0 })); } catch (x) {}
@@ -1800,6 +1800,8 @@ function doGet(e) { return ContentService.createTextOutput('CYP FIN shared datab
 function googleOn() {
   var CLIENT_ID = '166150307011-am73tt7tuchl77ncu0dhl92jom7v6lm9.apps.googleusercontent.com';
   props_().setProperty('googleClient', CLIENT_ID); store_().hmac('start');
+  /* asks Google once for the right to reach tokeninfo (Connect to an external service): without it every sign-in answered server */
+  UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=x', { muteHttpExceptions: true });
   Logger.log('Sign-in with Google is on. Deploy > Manage deployments > edit > New version.');
 }
 function googleOff() { props_().deleteProperty('googleClient'); Logger.log('Sign-in with Google is off: PIN again.'); }
