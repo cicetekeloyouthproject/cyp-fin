@@ -204,14 +204,21 @@ body .cyp-nav a:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 .fin-rep { border: 0; padding: 0; margin: 0 }
 .fin-rep legend { font: var(--type-body-strong) var(--font-text); margin-bottom: var(--space-2) }
 .fin-rep__row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
-@media (max-width: 520px) { .fin-rep__row { grid-template-columns: 1fr } }</style><div id="fin-move" class="cyp-banner cyp-banner--warn" role="status" hidden><span></span></div><div id="app"></div>
+@media (max-width: 520px) { .fin-rep__row { grid-template-columns: 1fr } }
+/* beta 1.45: Open and Reopen of a final voucher, small and side by side */
+.fin-vacts{flex-wrap:nowrap}
+.fin-vacts .cyp-btn.fin-vbtn{flex:0 0 auto;width:auto;min-height:36px;padding:0 var(--space-3);margin:0;font-size:14px}
+.fin-vacts .fin-vbtn--open{background:var(--blue);color:var(--on-dark);border-color:var(--blue)}
+.fin-vacts .fin-vbtn--re{background:var(--surface);color:var(--ink);border:2px solid var(--cat-orange)}
+@media (max-width:599.98px){.fin-vacts .cyp-btn.fin-vbtn{min-height:44px}}
+</style><div id="fin-move" class="cyp-banner cyp-banner--warn" role="status" hidden><span></span></div><div id="app"></div>
 <div id="print"></div>
 <script src="ds/icons.js"></script>
 <script src="budget.js"></script>
 <script src="core.js"></script>
 <script>
 'use strict';
-var FIN_VERSION = 'beta 1.44';
+var FIN_VERSION = 'beta 1.45';
 
 /* ================= small tools ================= */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -254,7 +261,7 @@ function sha256(ascii) {
 function credOf(salt, pin) { return sha256(salt + ':' + pin); }
 var ICMAP = { decide: 'check', down: 'download', lock: 'lock', mine: 'file-text', month: 'bar-chart-3', people: 'users', rules: 'settings', soon: 'calendar' };
 var PLACE = { LUI: 'luigi', MIN: 'minsundu', NKW: 'nkwazi', CSC: 'community-school', HFH: 'holy-family', MCP: 'mary-christine' };
-var SECICON = { FAM: 'home', SCH: 'school', UCC: 'puzzle', TEN: 'trophy', FOO: 'trophy', BAS: 'trophy', GOL: 'trophy', MEC: 'wrench', COM: 'wrench', CAR: 'wrench', AGR: 'wrench', CAN: 'utensils', GIG: 'sprout', FRM: 'sprout', ELE: 'sprout', CPP: 'sprout', ADM: 'briefcase', HRS: 'contact', SEC: 'shield', TRA: 'bus', MEW: 'cog', MNT: 'hammer' };
+var SECICON = { FAM: 'home', SCH: 'school', UCC: 'puzzle', TEN: 'trophy', FOO: 'trophy', BAS: 'trophy', GOL: 'trophy', MEC: 'wrench', COM: 'wrench', CAR: 'wrench', SKA: 'wrench', CAN: 'utensils', GIG: 'sprout', AGR: 'sprout', ELE: 'sprout', CPP: 'sprout', ADM: 'briefcase', HRS: 'contact', SEC: 'shield', TRA: 'bus', MEW: 'cog', MNT: 'hammer' };
 function secDisc(c) { var pl = PLACE[c], icn = pl ? 'map-pin' : SECICON[c]; return icn ? '<span class="cyp-disc cyp-disc--sm ' + (pl ? 'cyp-c-' + pl : 'cyp-c-blue') + '">' + di(icn).replace(' class="cyp-icon"', '') + '</span>' : ''; }
 function di(n) { return '<svg class="cyp-icon" viewBox="0 0 24 24" aria-hidden="true">' + ((window.CYP_ICONS || {})[n] || ICX[n] || '') + '</svg>'; }
 var ICX = { 'layout-dashboard': '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
@@ -488,7 +495,7 @@ function sync() {
   if (S.cache.since && (!S.cache.users || !S.cache.users.length || !S.fullOnce[S.me.id])) S.cache.since = 0;
   S.fullOnce[S.me.id] = 1;
   var ops = myQueue().slice(0, 8), before = S.cache.since + ':' + S.queue.length + ':' + S.online, who = S.me.id + '|' + (S.asId || ''), mine = S.cache;
-  return call({ action: 'sync', user: S.me.id, cred: S.cred, since: S.cache.since, ops: ops }).then(function (res) {
+  return call({ action: 'sync', user: S.me.id, cred: S.cred, since: S.cache.since, ops: ops, codes: 2 }).then(function (res) {
     S.online = true;
     if (!S.me || who !== S.me.id + '|' + (S.asId || '') || mine !== S.cache) { if (res.ok) { var dn = {}; (res.results || []).forEach(function (r) { dn[r.id] = 1; }); S.queue = S.queue.filter(function (o) { return !dn[o.id]; }); saveQueue(); } S.syncAgain = true; return; }
     if (!res.ok) {
@@ -1555,7 +1562,7 @@ function noticeBox() {
     '<div>' + esc(secName(f.section)) + ' has ' + plural(em, 'Emergency request', 'Emergency requests') + ' this month. This will be number ' + (em + 1) + '.</div></div>';
 }
 /* a request sent again keeps the day it was first asked */
-function askedBy(r) { var n = String(r.decidedBy || '').replace(/ \(entered by .*\)$/, ''); return r.noteBy === 'review' ? 'The reviewer' + (n ? ', ' + n + ',' : '') + ' asks to change:' : r.noteBy === 'self' ? 'You took it back to change it:' : 'The Director asks to change:'; }
+function askedBy(r) { var n = String(r.decidedBy || '').replace(/ \(entered by .*\)$/, ''), du = n ? V().users.filter(function (u) { return u.name === n; })[0] : null; return r.noteBy === 'review' || (!r.noteBy && du && du.role !== 'director') ? 'The reviewer' + (n ? ', ' + n + ',' : '') + ' asks to change:' : r.noteBy === 'self' ? 'You took it back to change it:' : 'The Director asks to change:'; }
 function askFrom() { var f = S.ui.form, r = f.editId ? finFind(V().requests, f.editId) : null; return r ? r.created : today(); }
 function isShort() { var f = S.ui.form; if (f.emg) return false; if (f.plan && (S.me.role === 'accountant' || S.me.role === 'director')) return false; return finIsDate(f.needed) && finWorkDays(askFrom(), f.needed) < finNotice(V().settings, f.section); }
 /* beta 1.40: Gloria makes the transfers on Monday and Friday; cash is given out on Monday (Mauro, Gigi Bonta test, 20/12) */
@@ -1597,6 +1604,7 @@ function scrNew() {
     if (f.section && dsecs.indexOf(f.section) < 0) f.section = '';
     h += field('Department', 'rq-sec', '<select class="cyp-input in" id="rq-sec" data-f="section" data-r="1">' + options((dsecs.length > 1 ? [['', 'Choose one']] : []).concat(dsecs.map(function (c) { return [c, secName(c)]; })), f.section) + '</select>');
   }
+  h += field('Supplier', 'rq-supplier', input('rq-supplier', 'supplier', f.supplier, 'text', 'maxlength="80" autocomplete="off" placeholder="Example: Shoprite Ndola"'), f.section && finPart(f.section) === 'C' ? 'Needed for the commercial departments.' : 'Leave it empty if you do not know it yet.');
   var multi = canItems(ed), xs = multi ? xItems() : [], plain = plainAsk();
   if (!multi) f.nx = 0;
   var peopleField = function () { return field('For how many people', 'rq-fpeople', input('rq-fpeople', 'fpeople', f.fpeople, 'number', 'min="1" inputmode="numeric"')); };
@@ -1658,7 +1666,6 @@ function scrNew() {
   h += '<fieldset class="cyp-choice field" id="rq-pay"><legend>Pay by</legend><div class="cyp-choice__row">' + [['bank', 'Bank or mobile money'], ['cash', 'Cash']].map(function (p) { return '<label><input type="radio" name="rq-pay-r" data-a="setPay" data-id="' + p[0] + '"' + (f.pay === p[0] ? ' checked' : '') + '><span>' + p[1] + '</span></label>'; }).join('') + '</div></fieldset>';
   h += '<div class="s m" id="rq-paydays">Bank transfers are made on Monday and Friday. Cash is given out on Monday.</div>';
   if (f.needed) h += '<div class="s b" id="rq-payday" role="status">' + esc(payDayText({ needed: f.needed, pay: f.pay })) + '</div>';
-  h += field('Supplier', 'rq-supplier', input('rq-supplier', 'supplier', f.supplier, 'text', 'maxlength="80" autocomplete="off" placeholder="Example: Shoprite Ndola"'), f.section && finPart(f.section) === 'C' ? 'Needed for the commercial departments.' : 'Leave it empty if you do not know it yet.');
   h += field('Upload supporting document: invoice, quotation, monthly plan', 'rq-photo', '<input class="cyp-input in" id="rq-photo" type="file" accept="image/*,application/pdf" data-photo="form">', 'A photo or a PDF.') + (f.photo ? '<div class="good s" role="status">' + (f.photo.mime === 'application/pdf' ? 'Document added.' : 'Photo added.') + '</div>' : '');
   if (f.emg) h += field('Why is it an emergency?', 'rq-why', input('rq-why', 'why', f.why));
   h += revPickHtml(f);
@@ -1845,7 +1852,7 @@ function revActSelect(r, i, val) {
 function revBudget(r, f, rec) {
   var B = budRows(), m = {}, order = [];
   r.items.forEach(function (it, i) { var l = f['rl' + i]; if (!l) return; if (!(l in m)) { m[l] = 0; order.push(l); } m[l] += rec ? rec[i].amount : it.amount; });
-  return order.map(function (l) { var L = LINE[l], y = L ? lineMoney(l, r.id) : { paid: 0, com: 0, pend: 0 }, b = L ? L.total : 0; return { line: l, name: L ? L.name : l === '__new' ? 'New budget line' : 'Not in the budget', budget: b, paid: r2(y.paid), com: r2(y.com), pend: r2(y.pend), mine: r2(m[l]), left: r2(b - y.paid - y.com - y.pend - m[l]) }; });
+  return order.map(function (l) { var L = LINE[l], y = L ? lineMoney(l, r.id) : { paid: 0, com: 0, pend: 0 }, b = L ? L.total : 0, na = !!L && SEC[L.sec] && !(SEC[L.sec].total > 0); if (na) return { line: l, name: L.name, budget: 0, paid: r2(y.paid), com: r2(y.com), pend: r2(y.pend), mine: r2(m[l]), left: 0, noAmt: true }; return { line: l, name: L ? L.name : l === '__new' ? 'New budget line' : 'Not in the budget', budget: b, paid: r2(y.paid), com: r2(y.com), pend: r2(y.pend), mine: r2(m[l]), left: r2(b - y.paid - y.com - y.pend - m[l]) }; });
 }
 function justWhy(r, f, rec, bud) {
   var w = [], tot = rec ? r2(rec.reduce(function (n, x) { return n + x.amount; }, 0)) : r.amount;
@@ -2550,7 +2557,7 @@ function vchFilters(all) {
     field('Department', 'vq-sec', '<select class="cyp-input in" id="vq-sec" data-f="vqSec" data-r="1" data-ks="1">' + options([['', 'Every department']].concat(Object.keys(secs).sort(function (a, b) { return secName(a) < secName(b) ? -1 : 1; }).map(function (c) { return [c, secName(c)]; })), f.vqSec || '') + '</select>') +
     field('Month', 'vq-month', '<select class="cyp-input in" id="vq-month" data-f="vqMonth" data-r="1" data-ks="1">' + options([['', 'Every month']].concat(Object.keys(months).sort().reverse().map(function (m) { return [m, MOL[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4)]; })), f.vqMonth || '') + '</select>') +
     field('Paid by', 'vq-pay', '<select class="cyp-input in" id="vq-pay" data-f="vqPay" data-r="1" data-ks="1">' + options([['', 'Cash and bank'], ['cash', 'Cash'], ['bank', 'Bank or mobile money']], f.vqPay || '') + '</select>') +
-    field('Words', 'vq-text', input('vq-text', 'vqText', f.vqText, 'search', 'data-r="1" data-ks="1" placeholder="What, R number"')) + '</div>';
+    field('Search', 'vq-text', input('vq-text', 'vqText', f.vqText, 'search', 'data-r="1" data-ks="1" placeholder="What, R number"')) + '</div>';
 }
 function scrVch() {
   var f = S.ui.form, all = toVoucher(), list = vchFilter(all), sel = f.vSel || (f.vSel = {}), tgt = S.ui.vTarget === 'editor' && S.ui.form.veNo != null ? veVoucher() : null;
@@ -2574,6 +2581,7 @@ function scrVch() {
 function vchDraftLinks() { var d = vDrafts(); return d.length ? '<h2 class="heading-3">Drafts</h2><div class="btns">' + d.map(function (v) { return '<button type="button" class="cyp-btn btn" data-a="vEdit" data-id="' + esc(v.id) + '">Draft nr. ' + esc(v.no) + '</button>'; }).join('') + '</div>' : ''; }
 /* the vouchers: the drafts she is working on, then the final ones, with filters */
 /* the final vouchers: filters and table (beta 1.37: also a tab of Payment vouchers, with Reopen) */
+function vOutTag(v) { return v.cancelled ? '' : v.withdraw ? '<span class="cyp-tag cyp-tag--ok" id="vl-out-' + esc(v.id) + '">Taken out ' + d3(v.withdraw.date) + '</span>' : '<span class="s m">Not taken out</span>'; }
 function vFinalPart(tab) {
   var f = S.ui.form, fin = vouchers().filter(function (v) { return v.status !== 'draft' || v.cancelled; }), can = finVouch(S.me), h = '';
   if (!fin.length) return '<div class="s m" id="vl-nofinal">No final voucher yet.</div>';
@@ -2587,18 +2595,18 @@ function vFinalPart(tab) {
     if (q) { var txt = [v.no, v.payee, v.project, v.cheque, v.transfer, v.recBy].concat(v.lines.map(function (l) { return l.what + ' ' + l.no + ' ' + l.acct; })).join(' ').toLowerCase(); if (txt.indexOf(q) < 0) return false; }
     return true;
   });
-  h += '<div class="fin-vfilt" id="vl-filters">' + field('Words', 'vl-text', input('vl-text', 'vlText', f.vlText, 'search', 'data-r="1" data-ks="1" placeholder="Nr., payee, request, account"')) +
+  h += '<div class="fin-vfilt" id="vl-filters">' + field('Search', 'vl-text', input('vl-text', 'vlText', f.vlText, 'search', 'data-r="1" data-ks="1" placeholder="Nr., payee, request, account"')) +
     field('Month', 'vl-month', '<select class="cyp-input in" id="vl-month" data-f="vlMonth" data-r="1" data-ks="1">' + options([['', 'Every month']].concat(Object.keys(months).sort().reverse().map(function (m) { return [m, MOL[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4)]; })), f.vlMonth || '') + '</select>') +
     field('Bank account', 'vl-bank', '<select class="cyp-input in" id="vl-bank" data-f="vlBank" data-r="1" data-ks="1">' + options([['', 'Any']].concat(FIN_ACCTS.map(function (a) { return [a[0], a[1]]; })), f.vlBank || '') + '</select>') +
     field('Funds', 'vl-kind', '<select class="cyp-input in" id="vl-kind" data-f="vlKind" data-r="1" data-ks="1">' + options([['', 'Any'], ['assoc', 'Associazione'], ['cond', 'Condivisione'], ['none', 'Neither']], f.vlKind || '') + '</select>') +
     field('In the Excel file', 'vl-rec', '<select class="cyp-input in" id="vl-rec" data-f="vlRec" data-r="1" data-ks="1">' + options([['', 'Any'], ['yes', 'Recorded (R)'], ['no', 'Not recorded']], f.vlRec || '') + '</select>') +
     field('Show', 'vl-state', '<select class="cyp-input in" id="vl-state" data-f="vlState" data-r="1" data-ks="1">' + options([['', 'Final ones'], ['cancelled', 'Cancelled ones'], ['all', 'All']], f.vlState || '') + '</select>') + '</div>';
   h += '<div class="s m" id="vl-count">' + plural(list.length, 'voucher', 'vouchers') + (list.length < fin.length ? ' of ' + fin.length : '') + '</div>';
-  if (list.length) h += '<div class="cyp-scroll"><table class="cyp-table cyp-table--dense fin-reqs" id="vl-list"><thead><tr><th scope="col">Voucher</th><th scope="col">Date</th><th scope="col">Payee</th><th scope="col">Account</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Total (K)</th><th scope="col" class="num">Actual (K)</th><th scope="col">R</th><th scope="col">' + (tab && can ? '<span class="fin-sr">Actions</span>' : '<span class="fin-sr">Open</span>') + '</th></tr></thead><tbody>' +
+  if (list.length) h += '<div class="cyp-scroll"><table class="cyp-table cyp-table--dense fin-reqs" id="vl-list"><thead><tr><th scope="col">Voucher</th><th scope="col">Date</th><th scope="col">Payee</th><th scope="col">Account</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Total (K)</th><th scope="col" class="num">Actual (K)</th><th scope="col">R</th><th scope="col">Money</th><th scope="col">' + (tab && can ? '<span class="fin-sr">Actions</span>' : '<span class="fin-sr">Open</span>') + '</th></tr></thead><tbody>' +
     list.map(function (v) {
       var re = tab && can && !v.cancelled && v.status !== 'draft';
-      return '<tr class="' + (tab ? '' : 'tap cyp-tr--link') + (v.cancelled ? ' m' : '') + '" id="vl-' + esc(v.id) + '"' + (tab ? '' : lk('vEdit', v.id)) + '><td><b>' + esc(vName(v)) + '</b>' + (v.cancelled ? ' ' + vState(v) : '') + '</td><td>' + d3(v.date) + '</td><td>' + esc(v.payee || '–') + '</td><td>' + (v.bank ? esc(bankName(v.bank)) : '–') + '</td><td class="num">' + v.lines.length + '</td><td class="num">' + vk(v.total) + '</td><td class="num">' + (v.actual != null ? vk(v.actual) : '–') + '</td><td>' + (v.recorded ? '<span class="fin-vR">R</span>' : '') + '</td><td>' +
-        (tab ? '<div class="fin-vacts"><button type="button" class="cyp-btn btn fin-wauto" data-a="vEdit" data-id="' + esc(v.id) + '">Open</button>' + (re ? (v.withdraw ? '<span class="s m" id="vl-out-' + esc(v.id) + '">Money taken out</span>' : '<button type="button" class="cyp-btn btn fin-wauto" id="vl-re-' + esc(v.id) + '" data-a="vReopen" data-id="' + esc(v.id) + '">Reopen</button>') : '') + '</div>' : goIcon()) + '</td></tr>';
+      return '<tr class="' + (tab ? '' : 'tap cyp-tr--link') + (v.cancelled ? ' m' : '') + '" id="vl-' + esc(v.id) + '"' + (tab ? '' : lk('vEdit', v.id)) + '><td><b>' + esc(vName(v)) + '</b>' + (v.cancelled ? ' ' + vState(v) : '') + '</td><td>' + d3(v.date) + '</td><td>' + esc(v.payee || '–') + '</td><td>' + (v.bank ? esc(bankName(v.bank)) : '–') + '</td><td class="num">' + v.lines.length + '</td><td class="num">' + vk(v.total) + '</td><td class="num">' + (v.actual != null ? vk(v.actual) : '–') + '</td><td>' + (v.recorded ? '<span class="fin-vR">R</span>' : '') + '</td><td>' + vOutTag(v) + '</td><td>' +
+        (tab ? '<div class="fin-vacts"><button type="button" class="cyp-btn btn fin-vbtn fin-vbtn--open" data-a="vEdit" data-id="' + esc(v.id) + '">Open</button>' + (re && !v.withdraw ? '<button type="button" class="cyp-btn btn fin-vbtn fin-vbtn--re" id="vl-re-' + esc(v.id) + '" data-a="vReopen" data-id="' + esc(v.id) + '">Reopen</button>' : '') + '</div>' : goIcon()) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   else h += '<div class="s m">No voucher with these filters.</div>';
   return h;
@@ -2621,7 +2629,7 @@ function scrVlist() {
     if (q) { var txt = [v.no, v.payee, v.project, v.cheque, v.transfer, v.recBy].concat(v.lines.map(function (l) { return l.what + ' ' + l.no + ' ' + l.acct; })).join(' ').toLowerCase(); if (txt.indexOf(q) < 0) return false; }
     return true;
   });
-  h += '<div class="fin-vfilt" id="vl-filters">' + field('Words', 'vl-text', input('vl-text', 'vlText', f.vlText, 'search', 'data-r="1" data-ks="1" placeholder="Nr., payee, request, account"')) +
+  h += '<div class="fin-vfilt" id="vl-filters">' + field('Search', 'vl-text', input('vl-text', 'vlText', f.vlText, 'search', 'data-r="1" data-ks="1" placeholder="Nr., payee, request, account"')) +
     field('Month', 'vl-month', '<select class="cyp-input in" id="vl-month" data-f="vlMonth" data-r="1" data-ks="1">' + options([['', 'Every month']].concat(Object.keys(months).sort().reverse().map(function (m) { return [m, MOL[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4)]; })), f.vlMonth || '') + '</select>') +
     field('Funds', 'vl-kind', '<select class="cyp-input in" id="vl-kind" data-f="vlKind" data-r="1" data-ks="1">' + options([['', 'Any'], ['assoc', 'Associazione'], ['cond', 'Condivisione'], ['none', 'Neither']], f.vlKind || '') + '</select>') +
     field('In the Excel file', 'vl-rec', '<select class="cyp-input in" id="vl-rec" data-f="vlRec" data-r="1" data-ks="1">' + options([['', 'Any'], ['yes', 'Recorded (R)'], ['no', 'Not recorded']], f.vlRec || '') + '</select>') +
@@ -4019,7 +4027,7 @@ function subBar(g, L, cur, label) {
 function scrBank() {
   var can = iBank(), L = toBank(), h = '<main><h1>From the bank</h1>';
   var fixN = fixRows().filter(function (f) { var st = fixState(f); return st.k === 'aside' && f.kind !== 'salaries'; }).length;
-  var tabs = [['bal', 'Balances and accounts', 0, 'Balances'], ['fix', 'Plan fixed payments', fixN, 'Fixed payments'], ['stmt', 'Bank statements for the vouchers', L.length, 'Statements']];
+  var tabs = [['bal', 'Balances and accounts', 0, 'Balances']].concat(planHas() ? [] : [['fix', 'Plan fixed payments', fixN, 'Fixed payments']], [['stmt', 'Bank statements for the vouchers', L.length, 'Statements']]);
   var cur = subCur('bank', tabs, can && !canBal() ? 'stmt' : 'bal');
   h += subBar('bank', tabs, cur, 'From the bank');
   if (cur === 'fix') return h + fixCard() + '</main>';
@@ -4171,7 +4179,14 @@ function planItem(x) {
   var nm = x.q ? '<button type="button" class="fin-linkbtn" data-a="openReq" data-id="' + esc(x.q.id) + '">' + esc(reqNo(x.q)) + '</button> ' + esc(x.name) + (x.sal ? ' (salaries)' : '') : esc(x.name) + (x.est ? ' <span class="m">(estimate)</span>' : '');
   return '<li class="fin-plan__it fin-plan__it--' + x.t + '"><span class="fin-plan__d">' + d3(x.date) + '</span><span class="fin-grow">' + nm + ' ' + st + '</span><span class="num">' + (x.exp != null ? kw(x.exp) : '') + (x.paid != null ? '<span class="s m"> · ' + (x.t === 'in' ? 'received ' : 'paid ') + kw(x.paid) + '</span>' : '') + '</span></li>';
 }
+function planHas() { return tabsFor().some(function (t) { return t[0] === 'mplan'; }); }
+function fixWaitN() { return fixRows().filter(function (f) { var st = fixState(f); return st.k === 'aside' && f.kind !== 'salaries'; }).length; }
 function scrMonthPlan() {
+  var ptabs = [['plan', 'Month plan', 0, 'Plan'], ['fix', 'Plan fixed payments', fixWaitN(), 'Fixed payments']], pcur = subCur('mplan', ptabs, 'plan');
+  if (pcur === 'fix') return '<main><h1>Month plan</h1>' + subBar('mplan', ptabs, pcur, 'Month plan') + fixCard() + '</main>';
+  return scrMonthPlan0().replace('<main><h1>Month plan</h1>', '<main><h1>Month plan</h1>' + subBar('mplan', ptabs, pcur, 'Month plan'));
+}
+function scrMonthPlan0() {
   var f = S.ui.form, accts = planAccts(), acct = accts.indexOf(f.plAcct) >= 0 ? f.plAcct : (comRev() ? accts.filter(function (a) { return a !== 'SOC'; })[0] : 'SOC'), ym = /^\d{4}-\d{2}$/.test(f.plYm || '') ? f.plYm : today().slice(0, 7);
   var P = planData(acct, ym), mo = monthOf(ym), soc = P.soc, tym = today().slice(0, 7);
   var h = '<main><h1>Month plan</h1><div class="s m">What comes in and what goes out, week by week. Planned next to actual. Payments are counted on the day they are needed or due.</div>';
@@ -5503,7 +5518,7 @@ var H = {
   vWd: function (el) { var v = finFind(V().vouchers || [], el.dataset.id); if (!v) return; var w = v.withdraw; openModal({ type: 'vwd', id: v.id }, { date: w ? w.date : today(), amount: String(w ? w.amount : v.actual != null ? v.actual : v.total), note: w ? w.note : '' }); },
   planMonth: function (el) { var f = S.ui.form, n = Number(el.dataset.id), cur = /^\d{4}-\d{2}$/.test(f.plYm || '') ? f.plYm : today().slice(0, 7); f.plYm = n ? ymAdd(cur, n) : today().slice(0, 7); f.plOpen = ''; render(); },
   planWeek: function (el) { var f = S.ui.form; f.plOpen = f.plOpen === el.dataset.id ? '' : el.dataset.id; S.ui.keepScroll = true; render(); },
-  planGo: function (el) { var r = finFind(V().requests, el.dataset.id); if (!r) return; var d = r.needed < today() ? today() : r.needed; S.ui.modal = null; S.ui.form.plAcct = acctOf(r); S.ui.form.plYm = d.slice(0, 7); S.ui.form.plOpen = finWeekKey(d); go('mplan'); },
+  planGo: function (el) { S.ui.sub = S.ui.sub || {}; S.ui.sub.mplan = 'plan'; var r = finFind(V().requests, el.dataset.id); if (!r) return; var d = r.needed < today() ? today() : r.needed; S.ui.modal = null; S.ui.form.plAcct = acctOf(r); S.ui.form.plYm = d.slice(0, 7); S.ui.form.plOpen = finWeekKey(d); go('mplan'); },
   fixNew: function () { openModal({ type: 'fix' }, { acct: 'SOC', kind: 'salaries', est: '', day: '', every: '1', from: today().slice(0, 7) }); },
   fixEdit: function (el) { var f = finFind(fixList(), el.dataset.id); if (f) openModal({ type: 'fix', id: f.id }, { est: String(f.est || ''), day: String(finFixDay(f)), every: String(fixEvery(f)), from: f.from || (f.kind === 'profit' && !f.every ? today().slice(0, 4) + '-04' : today().slice(0, 7)) }); },
   fixPay: function (el) { var f = finFind(fixList(), el.dataset.id); if (f) openModal({ type: 'fix', id: f.id, pay: true }, { amount: String(f.est || ''), date: today() }); },
@@ -5706,7 +5721,7 @@ setInterval(function () { if (!document.hidden && S.me && S.cfg && S.cfg.mode ==
   if (fromLink && !isIOS()) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
   KV.get('lastme').then(function (x) { S.lastId = x || ''; if (S.ui && S.ui.screen === 'login' && !S.me && !S.ui.who) render(); }).catch(function () {});
   Promise.all([KV.get('cfg'), KV.get('queue'), KV.get('verif'), KV.get('users'), KV.get('localdb'), KV.get('localfiles'), KV.get('shared'), KV.get('demoCom'), KV.get('comName')]).then(function (a) {
-    S.queue = a[1] || []; S.verif = a[2] || {}; S.users = a[3] || []; S.local = a[4] || null; S.files = a[5] || {}; S.shared = a[6] || null; S.demoCom = a[7] || []; S.comName = a[8] || '';
+    S.queue = a[1] || []; try { if (!localStorage.getItem('fin-codes2')) { if (S.queue.length) { S.queue.forEach(function (o) { o.d = finCodeMove(o.d); }); KV.set('queue', S.queue); } localStorage.setItem('fin-codes2', '1'); } } catch (e) {} S.verif = a[2] || {}; S.users = a[3] || []; S.local = a[4] || null; S.files = a[5] || {}; S.shared = a[6] || null; S.demoCom = a[7] || []; S.comName = a[8] || '';
     var cfg = fromLink || a[0] || (isIOS() ? cookieLink() : null);
     if (onOldHome()) {
       if (wantDemo || !cfg || cfg.mode !== 'shared') return bridgeGo(wantDemo ? null : cfg);

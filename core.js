@@ -11,12 +11,12 @@ var FIN_TZ_MINUTES = 120; /* Zambia, UTC+2 */
 var FIN_DEPTS = [['TRA', 'Transport', 'S'], ['MEW', 'Mechanics workshop', 'S'], ['MNT', 'Maintenance', 'S'], ['HRS', 'Human Resources', 'S'], ['MCP', 'Mary Christine', 'S'], ['HFH', 'Holy Family', 'S'],
   /* beta 1.31: the other projects of APG23 in Ndola and Mansa (Vadia, 9/12; Elisabeth: all of the association but Rainbow). They use the social account until Mauro says otherwise */
   ['HFS', 'Holy Family Special School', 'S'], ['OPP', 'Old People project', 'S'], ['APS', 'APJ23 Secretariat', 'S'], ['APA', 'APJ23 Administration', 'S'], ['DCL', 'Daisy Clement', 'S'], ['FAT', 'Fatima Home', 'S'], ['ABN', 'ABA Ndola', 'S'], ['ABM', 'ABA Mansa', 'S'], ['KBT', 'Kantu Bantungwa', 'S'],
-  ['GIG', 'Gigi Bonta', 'C'], ['FRM', 'Agriculture', 'C'], ['IGA', 'IGA', 'C'], ['MML', 'Mealie Meal', 'C'], ['PIG', 'Piggery', 'C'],
+  ['GIG', 'Gigi Bonta', 'C'], ['AGR', 'Agriculture', 'C'], ['IGA', 'IGA', 'C'], ['MML', 'Mealie Meal', 'C'], ['PIG', 'Piggery', 'C'],
   /* the two departments of before the accounts: the requests already made keep them, nobody chooses them for a new one */
   ['ELE', 'Electrical works', 'C', 'old'], ['CPP', 'Carpentry production', 'C', 'old']];
 /* the bank accounts read on the statements every Monday (Chiwele, 1/12): one for the social part, five for the commercial one.
    Each department pays from one account; the commercial departments are the accounts themselves. */
-var FIN_ACCTS = [['SOC', 'Social', 'S'], ['FRM', 'Agriculture', 'C'], ['GIG', 'Gigi Bonta', 'C'], ['IGA', 'IGA', 'C'], ['MML', 'Mealie Meal', 'C'], ['PIG', 'Piggery', 'C']];
+var FIN_ACCTS = [['SOC', 'Social', 'S'], ['AGR', 'Agriculture', 'C'], ['GIG', 'Gigi Bonta', 'C'], ['IGA', 'IGA', 'C'], ['MML', 'Mealie Meal', 'C'], ['PIG', 'Piggery', 'C']];
 var FIN_ACCT_OF = { ELE: 'IGA', CPP: 'IGA' };
 /* beta 1.42 (Chiwele, 21/12): more account lines, social or commercial, added in the app (settings.acctLines); FIN_ACCTS holds them after finAcctsLoad */
 var FIN_ACCTS0 = FIN_ACCTS.slice();
@@ -37,7 +37,17 @@ function finReviewOn(s) { return !s || s.review !== false; }
 function finRevParts(u) { var p = (u.reviews || []).slice(); if (u.role === 'accountant' && !p.length) p.push('C'); return p; }
 /* the education departments (centres, skills, sport, family, school): the Head of Department (part E) reviews them first,
    then the social reviewer, then the Director (Mauro, 25/11) */
-var FIN_EDU = ['LUI', 'NKW', 'CSC', 'MIN', 'UCC', 'FAM', 'SCH', 'MEC', 'COM', 'CAR', 'AGR', 'TEN', 'FOO', 'BAS', 'GOL'];
+var FIN_EDU = ['LUI', 'NKW', 'CSC', 'MIN', 'UCC', 'FAM', 'SCH', 'MEC', 'COM', 'CAR', 'SKA', 'TEN', 'FOO', 'BAS', 'GOL'];
+/* beta 1.45 (Mauro, 21/12 16:35): the farm Agriculture takes the code AGR, Skills Agriculture becomes SKA. finCodeMove changes the
+   old codes everywhere in the records, once (settings.codeV2), and in what an older app still sends */
+var FIN_CODE_MOVE = { AGR: 'SKA', FRM: 'AGR' };
+function finCodeStr(s) { if (FIN_CODE_MOVE[s]) return FIN_CODE_MOVE[s]; var m = /^(AGR|FRM)-(N?\d{1,3})$/.exec(s); return m ? FIN_CODE_MOVE[m[1]] + '-' + m[2] : s; }
+function finCodeMove(x) {
+  if (typeof x === 'string') return finCodeStr(x);
+  if (Array.isArray(x)) { for (var i = 0; i < x.length; i++) x[i] = finCodeMove(x[i]); return x; }
+  if (x && typeof x === 'object') { var ks = Object.keys(x), o = {}, k; for (var j = 0; j < ks.length; j++) { k = ks[j]; o[finCodeStr(k)] = finCodeMove(x[k]); delete x[k]; } for (k in o) x[k] = o[k]; }
+  return x;
+}
 function finEdu(code) { return FIN_EDU.indexOf(String(code)) >= 0; }
 /* the reviewer who sends the department's requests to the Director */
 function finFinal(u, code) { return finRevParts(u).indexOf(finPart(code)) >= 0; }
@@ -130,7 +140,7 @@ function finOpenLines(items) { for (var i = 0; i < (items || []).length; i++) if
 
 function finNewDb() {
   return { v: 1, rev: 0, seq: 0, users: [], requests: [], deadlines: [], comments: [], vouchers: [],
-    settings: { rev: 0, noticeDays: 5, approvalDay: 1, dayV2: true, countFrom: '2026-12-01', weeks: {}, weeksExp: {}, weeksDate: {}, plan: {}, monthly: ['SCH', 'FAM'] }, opIds: [] };
+    settings: { rev: 0, noticeDays: 5, approvalDay: 1, dayV2: true, codeV2: '2026-12-21', codeRev: 0, countFrom: '2026-12-01', weeks: {}, weeksExp: {}, weeksDate: {}, plan: {}, monthly: ['SCH', 'FAM'] }, opIds: [] };
 }
 
 /* ---- dates: plain yyyy-mm-dd strings, no time zones inside ---- */
@@ -172,7 +182,7 @@ var FIN_MONEY_KEYS = ['weeks', 'weeksDate', 'weeksExp', 'monthExp', 'monthEur', 
 /* the year of the budget that is open (Mauro, 15/12: January to December; 2027 is the first real year) */
 function finYear(s) { var y = Number(s && s.year); return y >= 2026 && y <= 2099 ? y : 2027; }
 /* a budget written from the Excel of the Director: sections of the social part, and of the commercial departments that have one */
-var FIN_COM_CODES = ['GIG', 'FRM', 'IGA', 'MML', 'PIG'];
+var FIN_COM_CODES = ['GIG', 'AGR', 'IGA', 'MML', 'PIG'];
 function finBudgetOk(b) {
   if (!b || !Array.isArray(b.sections) || !b.sections.length || b.sections.length > 80) return 'sections';
   var codes = {}, ids = {}, n = 0;
@@ -1753,6 +1763,13 @@ function finHandle(req, store) {
     db.settings.dayV2 = true; db.rev++; db.settings.rev = db.rev; dirty = true;
     if (wasThu) info.audit.push({ time: now, user: 'CYP FIN', action: 'Rules changed', no: '', detail: 'Day of the decisions: Monday' });
   }
+  if (!db.settings.codeV2) {
+    if (store.keep) store.keep('cyp-fin-before-codes.json', JSON.stringify(db));
+    for (var ck in db) if (ck !== 'opIds' && ck !== 'rev' && Object.prototype.hasOwnProperty.call(db, ck)) db[ck] = finCodeMove(db[ck]);
+    db.rev++; db.settings.codeV2 = now; db.settings.codeRev = db.rev; db.settings.rev = db.rev; db.settings.wipeRev = db.rev; dirty = true;
+    for (i = 0; i < db.requests.length; i++) { db.requests[i].rev = db.rev; info.requests.push(db.requests[i]); }
+    info.audit.push({ time: now, user: 'CYP FIN', action: 'Rules changed', no: '', detail: 'Codes: Agriculture (farm) FRM to AGR, Skills Agriculture AGR to SKA' });
+  }
   var ans = finAnswer(db, now);
   for (i = 0; i < ans.length; i++) {
     db.rev++; ans[i].rev = db.rev; info.comments.push(ans[i]); dirty = true;
@@ -1763,6 +1780,7 @@ function finHandle(req, store) {
     if (!op || !op.id) { results.push({ id: '', ok: false, error: 'op' }); continue; }
     if (db.opIds.indexOf(op.id) >= 0) { results.push({ id: op.id, ok: true, again: true }); continue; }
     var res;
+    if (req.codes !== 2 && (Number(req.since) || 0) < (db.settings.codeRev || 0)) op.d = finCodeMove(op.d);      /* an older app that has not read the new codes yet (beta 1.45 changes its own queue once) */
     if (real && (op.t === 'pin' || op.t === 'sig')) { results.push({ id: op.id, ok: false, error: 'as' }); continue; }
     try { res = finApply(db, u, op, now, store, info); } catch (err) { res = { ok: false, error: 'server', detail: String(err) }; }
     res.id = op.id; results.push(res);
@@ -1786,4 +1804,4 @@ function finHandle(req, store) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { finSetPay: finSetPay, finIsRev: finIsRev, finIsFin: finIsFin, finIsEduRev: finIsEduRev, finRevChoices: finRevChoices, finRevStage: finRevStage, finCanDecide: finCanDecide, finReqShare: finReqShare, finAcctSee: finAcctSee, finAddLine: finAddLine, finAcctsLoad: finAcctsLoad, FIN_ACCTS: FIN_ACCTS, finStmt: finStmt, finYear: finYear, finBudgetOk: finBudgetOk, FIN_COM_CODES: FIN_COM_CODES, FIN_FIX_DAY: FIN_FIX_DAY, finFixDay: finFixDay, FIN_FIXED: FIN_FIXED, finFixDue: finFixDue, finFixPaid: finFixPaid, finFixLeft: finFixLeft, finAside: finAside, finSalReqs: finSalReqs, finAnyTick: finAnyTick, finBankGo: finBankGo, finTransfers: finTransfers, finByTransfer: finByTransfer, finVParts: finVParts, finFull: finFull, finVRest: finVRest, finVLast: finVLast, finGivenOn: finGivenOn, finPays: finPays, finAvail: finAvail, finMissing: finMissing, finRcpt: finRcpt, FIN_ACCTS: FIN_ACCTS, finAcct: finAcct, finIsAcct: finIsAcct, finOldDept: finOldDept, finAssigned: finAssigned, FIN_NATURES: FIN_NATURES, finWhere: finWhere, finForUser: finForUser, finPrivate: finPrivate, FIN_PRIVATE_STEPS: FIN_PRIVATE_STEPS, FIN_LATE_DAYS: FIN_LATE_DAYS, finRoute: finRoute, FIN_EDU: FIN_EDU, finEdu: finEdu, finFinal: finFinal, finCanRev: finCanRev, finRecItems: finRecItems, finPubSettings: finPubSettings, finPlanned: finPlanned, finPart: finPart, finRevParts: finRevParts, finReviews: finReviews, finPaid: finPaid, finHandle: finHandle, finApply: finApply, finNewDb: finNewDb, finWorkDays: finWorkDays, finAskBy: finAskBy, finWeekKey: finWeekKey, finToday: finToday, finAddDays: finAddDays, finAddMonth: finAddMonth };
+if (typeof module !== 'undefined') module.exports = { finCodeMove: finCodeMove, finCodeStr: finCodeStr, finSetPay: finSetPay, finIsRev: finIsRev, finIsFin: finIsFin, finIsEduRev: finIsEduRev, finRevChoices: finRevChoices, finRevStage: finRevStage, finCanDecide: finCanDecide, finReqShare: finReqShare, finAcctSee: finAcctSee, finAddLine: finAddLine, finAcctsLoad: finAcctsLoad, FIN_ACCTS: FIN_ACCTS, finStmt: finStmt, finYear: finYear, finBudgetOk: finBudgetOk, FIN_COM_CODES: FIN_COM_CODES, FIN_FIX_DAY: FIN_FIX_DAY, finFixDay: finFixDay, FIN_FIXED: FIN_FIXED, finFixDue: finFixDue, finFixPaid: finFixPaid, finFixLeft: finFixLeft, finAside: finAside, finSalReqs: finSalReqs, finAnyTick: finAnyTick, finBankGo: finBankGo, finTransfers: finTransfers, finByTransfer: finByTransfer, finVParts: finVParts, finFull: finFull, finVRest: finVRest, finVLast: finVLast, finGivenOn: finGivenOn, finPays: finPays, finAvail: finAvail, finMissing: finMissing, finRcpt: finRcpt, FIN_ACCTS: FIN_ACCTS, finAcct: finAcct, finIsAcct: finIsAcct, finOldDept: finOldDept, finAssigned: finAssigned, FIN_NATURES: FIN_NATURES, finWhere: finWhere, finForUser: finForUser, finPrivate: finPrivate, FIN_PRIVATE_STEPS: FIN_PRIVATE_STEPS, FIN_LATE_DAYS: FIN_LATE_DAYS, finRoute: finRoute, FIN_EDU: FIN_EDU, finEdu: finEdu, finFinal: finFinal, finCanRev: finCanRev, finRecItems: finRecItems, finPubSettings: finPubSettings, finPlanned: finPlanned, finPart: finPart, finRevParts: finRevParts, finReviews: finReviews, finPaid: finPaid, finHandle: finHandle, finApply: finApply, finNewDb: finNewDb, finWorkDays: finWorkDays, finAskBy: finAskBy, finWeekKey: finWeekKey, finToday: finToday, finAddDays: finAddDays, finAddMonth: finAddMonth };
