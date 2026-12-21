@@ -173,7 +173,7 @@ img.photo{max-width:100%;border:1px solid var(--line)}
 <script src="core.js"></script>
 <script>
 'use strict';
-var FIN_VERSION = 'beta 1.41';
+var FIN_VERSION = 'beta 1.41.1';
 
 /* ================= small tools ================= */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -441,9 +441,13 @@ function sync() {
   if (S.syncing) { S.syncAgain = true; return Promise.resolve(); }
   if (!S.me || !S.cfg) return Promise.resolve();
   S.syncing = true;
-  var ops = myQueue().slice(0, 8), before = S.cache.since + ':' + S.queue.length + ':' + S.online;
+  S.fullOnce = S.fullOnce || {};
+  if (S.cache.since && (!S.cache.users || !S.cache.users.length || !S.fullOnce[S.me.id])) S.cache.since = 0;
+  S.fullOnce[S.me.id] = 1;
+  var ops = myQueue().slice(0, 8), before = S.cache.since + ':' + S.queue.length + ':' + S.online, who = S.me.id + '|' + (S.asId || ''), mine = S.cache;
   return call({ action: 'sync', user: S.me.id, cred: S.cred, since: S.cache.since, ops: ops }).then(function (res) {
     S.online = true;
+    if (!S.me || who !== S.me.id + '|' + (S.asId || '') || mine !== S.cache) { if (res.ok) { var dn = {}; (res.results || []).forEach(function (r) { dn[r.id] = 1; }); S.queue = S.queue.filter(function (o) { return !dn[o.id]; }); saveQueue(); } S.syncAgain = true; return; }
     if (!res.ok) {
       if (res.error === 'signin') { if (S.asId) asOff(); signOut('Sign in again with Google.'); return; }
       if (res.error === 'pin' || res.error === 'user') { signOut(res.error === 'user' ? 'This person is switched off, so ask the administrator.' : 'The PIN has changed, so sign in again.'); return; }
@@ -472,7 +476,7 @@ function sync() {
     if (S.bridge) { bridgeWait(); if (!S.queue.length && S.cfg) return bridgeGo(S.cfg); }
     var after = S.cache ? S.cache.since + ':' + S.queue.length + ':' + S.online : '';
     if (after !== before || S.notices.length) render();
-    if (S.me && S.online && myQueue().length) setTimeout(sync, S.syncAgain ? 0 : 400);
+    if (S.me && S.online && (myQueue().length || S.syncAgain)) setTimeout(sync, S.syncAgain ? 0 : 400);
     S.syncAgain = false;
   });
 }
@@ -4368,7 +4372,7 @@ function readPhoto(file) {
 
 /* ================= what the buttons do ================= */
 function pinOk(p) { return /^\d{4,8}$/.test(String(p || '')); }
-function asOff() { if (!S.real) return; S.me = S.real.me; S.cache = S.real.cache; S.cred = S.real.cred; S.asId = null; S.real = null; fresh(); }
+function asOff() { if (!S.real) return; S.me = S.real.me; S.cache = S.real.cache; S.cache.since = 0; S.cred = S.real.cred; S.asId = null; S.real = null; fresh(); }
 function enter(u, cred) {
   S.me = u; S.cred = cred; remember();
   return KV.get('cache:' + u.id).then(function (c) {
