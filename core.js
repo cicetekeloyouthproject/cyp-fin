@@ -49,7 +49,15 @@ function finCanRev(u, r) { if (r.by === u.id) return false; if (r.stage) return 
    A department set on nobody goes to the reviewer set on the requester (Social, Commercial, Education), or else by department:
    education departments to the education reviewer, the others to their part.
    Education is reviewed in two steps: the education reviewer, then the social reviewer. '' = nobody: the old rule */
+/* beta 1.40 (Mauro, 20/12): every request goes to the social reviewer (Mulenga), the commercial ones too; his own go to the
+   commercial reviewer (Chiwele), who reviews nothing else */
 function finRoute(users, u, code) {
+  var w = finRoute0(users, u, code);
+  if (w !== 'C' || finRevParts(u).indexOf('S') >= 0) return w;
+  for (var i = 0; i < users.length; i++) { var x = users[i]; if (x.active !== false && !x.deleted && x.id !== u.id && finRevParts(x).indexOf('S') >= 0) return 'S'; }
+  return w;
+}
+function finRoute0(users, u, code) {
   var p = finRevParts(u), has = function (part) { for (var i = 0; i < users.length; i++) { var x = users[i]; if (x.active !== false && x.id !== u.id && finRevParts(x).indexOf(part) >= 0) return true; } return false; };
   var s = p.indexOf('S') >= 0, c = p.indexOf('C') >= 0;
   if (s && c) return '';
@@ -60,6 +68,19 @@ function finRoute(users, u, code) {
   var w = ['S', 'C', 'E'].indexOf(u.revBy) >= 0 ? u.revBy : finEdu(code) ? 'E' : finPart(code);
   if (w === 'E' && !has('E')) w = 'S';
   return has(w) ? w : '';
+}
+/* beta 1.40 (Mauro, 20/12): the commercial departments buy every week, the notice rule is for the social part only */
+function finNotice(s, code) { return finPart(code) === 'C' ? 0 : s.noticeDays; }
+/* beta 1.40 (Mauro, 20/12): other currencies. The prices are written in the currency, the app keeps Kwacha at a rate; the reviewer writes the rate of the day */
+var FIN_CURS = [['ZAR', 'South African rand', 'R'], ['USD', 'US dollar', '$'], ['EUR', 'Euro', '€']];
+function finCur(c) { for (var i = 0; i < FIN_CURS.length; i++) if (FIN_CURS[i][0] === c) return FIN_CURS[i]; return null; }
+/* the Kwacha of a request in another currency at a new rate: every amount times k, the total is the sum of the items */
+function finScale(r, k) {
+  var R = function (x) { return Math.round(x * 100) / 100; };
+  if (r.items) { var sm = 0; r.items.forEach(function (it) { if (it.price != null) { it.price = R(it.price * k); it.amount = R((it.qty == null ? 1 : it.qty) * it.price); } else it.amount = R(it.amount * k); sm += it.amount; }); r.amount = R(sm); }
+  else r.amount = R(r.amount * k);
+  if (r.food) r.food.price = R(r.food.price * k);
+  if (r.parts) { var ps = 0; r.parts.forEach(function (x, i) { x.amount = i < r.parts.length - 1 ? R(x.amount * k) : R(r.amount - ps); ps += x.amount; }); }
 }
 function finOpenLines(items) { for (var i = 0; i < (items || []).length; i++) if (!items[i].line) return true; return false; }
 
@@ -594,7 +615,7 @@ function finApply(db, u, op, nowIso, store, info) {
     if (['P1', 'P2', 'P3'].indexOf(d.prio) < 0 && !(toRev && !d.prio)) return fail('prio');
     if (!finIsDate(d.needed)) return fail('date');
     var created = finIsDate(d.created) && d.created <= today && finDayNum(today) - finDayNum(d.created) <= 30 ? d.created : today;
-    var notice = finWorkDays(created, d.needed), emergency = notice < s.noticeDays;
+    var notice = finWorkDays(created, d.needed), emergency = notice < finNotice(s, String(d.section));
     /* a planned expense sent by the management is known from the plan: it is not an Emergency */
     var planKey = finText(d.plan, 60);
     if (planKey && (u.role === 'accountant' || u.role === 'director')) emergency = false;
@@ -608,9 +629,10 @@ function finApply(db, u, op, nowIso, store, info) {
     db.seq++;
     r = { id: String(d.id), no: 'R' + ('000' + db.seq).slice(-4), section: String(d.section), what: what, amount: Math.round(amount * 100) / 100,
       line: String(d.line || ''), lineName: finText(d.lineName, 120), prio: d.prio || '', needed: d.needed, pay: d.pay === 'cash' ? 'cash' : 'bank',
-      salary: d.salary ? today.slice(0, 7) : '', created: created, received: nowIso, notice: notice, emergency: emergency, reason: emergency ? finText(d.reason, 60) : '', why: emergency ? finText(d.why, 200) : '', purpose: finText(d.purpose, 300), planned: finPlanned(d.planned), ends: finIsDate(d.ends) ? d.ends : '', banana: '',
+      salary: d.salary ? today.slice(0, 7) : '', created: created, received: nowIso, notice: notice, emergency: emergency, reason: emergency ? finText(d.reason, 60) : '', why: emergency ? finText(d.why, 200) : '', purpose: finText(d.purpose, 300), planned: finPlanned(d.planned), ends: finIsDate(d.ends) ? d.ends : '', banana: '', supplier: finText(d.supplier, 80), friday: d.pay !== 'cash' && !!d.friday, cur: '', curAmount: 0, rate: 0, rateBy: '',
       by: u.id, byName: u.name, byRole: u.role, status: toRev ? 'Review' : 'Waiting', selfRev: !toRev && finReviewOn(s) && finFinal(u, d.section) && !planKey, decidedBy: '', decidedAt: '', note: '', week: '', paidBy: '', paidAt: '',
       receipt: false, receiptBy: '', receiptAt: '', stmt: false, stmtBy: '', stmtAt: '', quoteFile: saveFile(d.photo, 'quotation-' + d.id), receiptFile: '', deadline: d.deadline ? String(d.deadline) : '', plan: planKey, month: month, people: ppl, items: bundle ? bundle.items : null, food: food || null, parts: bundle ? null : finParts(d.parts, Math.round(amount * 100) / 100) };
+    if (d.cur) { if (!finCur(d.cur) || !(Number(d.rate) > 0) || !(Number(d.curAmount) > 0) || month) return fail('rate'); r.cur = d.cur; r.rate = Math.round(Number(d.rate) * 10000) / 10000; r.curAmount = Math.round(Number(d.curAmount) * 100) / 100; }
     if (toRev) { var st0 = finRoute(db.users, u, r.section); if (st0) r.stage = st0; }
     if (now) { r.status = 'Approved'; r.selfRev = false; r.decidedBy = u.name; r.decidedAt = nowIso; r.week = finWeekKey(today); }
     /* a reviewer asks on behalf of a section head (Mulenga, 25/11): the head sees it as his; the review follows who typed it */
@@ -1206,20 +1228,27 @@ function finApply(db, u, op, nowIso, store, info) {
       touched(r, 'Sent back by the reviewer', r.note);
       return { ok: true };
     }
+    /* beta 1.40: a request in another currency gets the rate of the day from the reviewer who sends it to the Director; the Kwacha follow it */
+    var keep = null, nr = 0;
+    var f2 = function (e) { if (keep) { var o = JSON.parse(keep); r.amount = o.amount; r.items = o.items; r.food = o.food; r.parts = o.parts; } return fail(e); };
+    if (r.cur && r.stage !== 'E') {
+      nr = Math.round(Number(d.rate) * 10000) / 10000; if (!(nr > 0)) return fail('rate');
+      if (Math.abs(nr - r.rate) > 0.00001) { keep = JSON.stringify({ amount: r.amount, items: r.items, food: r.food, parts: r.parts }); finScale(r, nr / r.rate); }
+    }
     var ls = d.lines || [], rec = d.rec === '' || d.rec == null ? null : Math.round(Number(d.rec) * 100) / 100;
     var rvi = d.items ? finRecItems(d.items, r.items) : null;
-    if (d.items && !rvi) return fail('rec');
+    if (d.items && !rvi) return f2('rec');
     if (rvi) { rec = Math.round(rvi.reduce(function (n, x) { return n + x.amount; }, 0) * 100) / 100; if (Math.abs(rec - r.amount) < 0.005) { rvi = null; rec = null; } }
-    if (rec !== null && !(rec > 0 && rec <= r.amount)) return fail('rec');
+    if (rec !== null && !(rec > 0 && rec <= r.amount)) return f2('rec');
     var nat = FIN_NATURES.indexOf(d.nature) >= 0 ? d.nature : '', recm = d.recommend === 'no' ? 'no' : 'yes', just = finText(d.just, 300);
     /* a justification for: exceptional or emergency, not recommended, amount lowered, outside the budget or over a budget line */
     var extra = false; for (var lx = 0; lx < ls.length; lx++) if (ls[lx] && ls[lx].line === 'none') extra = true;
-    if (!just && (nat === 'Exceptional' || nat === 'Emergency' || recm === 'no' || (rec !== null && rec < r.amount - 0.004) || extra || d.over)) return fail('just');
-    if (['P1', 'P2', 'P3'].indexOf(d.prio) < 0 && !r.prio) return fail('prio');
-    if (ls.length !== r.items.length) return fail('line');
-    for (var li = 0; li < ls.length; li++) if (!ls[li] || !ls[li].line) return fail('line');
+    if (!just && (nat === 'Exceptional' || nat === 'Emergency' || recm === 'no' || (rec !== null && rec < r.amount - 0.004) || extra || d.over)) return f2('just');
+    if (['P1', 'P2', 'P3'].indexOf(d.prio) < 0 && !r.prio) return f2('prio');
+    if (ls.length !== r.items.length) return f2('line');
+    for (var li = 0; li < ls.length; li++) if (!ls[li] || !ls[li].line) return f2('line');
     /* an expense outside the budget gets its activity in the review (Mauro, 9/12) */
-    for (li = 0; li < ls.length; li++) if (String(ls[li].line) === 'none' && finPart(r.section) === 'S' && !finText(ls[li].act, 40) && !r.items[li].act) return fail('act');
+    for (li = 0; li < ls.length; li++) if (String(ls[li].line) === 'none' && finPart(r.section) === 'S' && !finText(ls[li].act, 40) && !r.items[li].act) return f2('act');
     for (li = 0; li < ls.length; li++) {
       r.items[li].line = String(ls[li].line); r.items[li].lineName = finText(ls[li].lineName, 120);
       if (r.items[li].line !== 'none') { delete r.items[li].act; delete r.items[li].actName; }
@@ -1239,6 +1268,7 @@ function finApply(db, u, op, nowIso, store, info) {
       touched(r, 'Reviewed by the education office', r.lineName + (r.rvDraft.items ? ', recommended K' + rec : '') + (recm === 'no' ? ', not recommended' : '') + (nat ? ', ' + nat : '') + (just ? '. Why: ' + just : '') + (n1 ? '. ' + n1 : ''));
       return { ok: true };
     }
+    if (nr) { r.rate = nr; r.rateBy = u.name; if (!s.fx) s.fx = {}; s.fx[r.cur] = nr; bump(s); touched(r, 'Exchange rate', '1 ' + r.cur + ' = K' + nr); }
     r.revBy = u.name; r.revAt = nowIso; r.revNote = finText(d.note, 200);
     r.status = 'Waiting'; r.note = ''; r.noteBy = ''; r.decidedBy = ''; r.decidedAt = '';
     touched(r, 'Reviewed', r.lineName + (r.rec != null ? ', recommended K' + r.rec : '') + (recm === 'no' ? ', not recommended' : '') + (nat ? ', ' + nat : '') + (just ? '. Why: ' + just : '') + (r.revNote ? '. ' + r.revNote : ''));
@@ -1258,6 +1288,11 @@ function finApply(db, u, op, nowIso, store, info) {
       return { ok: true };
     }
     if (!r.prio) return fail('prio');
+    if (r.cur) {
+      var nr3 = Math.round(Number(d.rate) * 10000) / 10000; if (!(nr3 > 0)) return fail('rate');
+      var k3 = nr3 / r.rate; if (Math.abs(k3 - 1) > 0.000001) { finScale(r, k3); if (cd.items) cd.items.forEach(function (x) { x.price = Math.round(x.price * k3 * 100) / 100; x.amount = Math.round(x.qty * x.price * 100) / 100; }); }
+      r.rate = nr3; r.rateBy = u.name; if (!s.fx) s.fx = {}; s.fx[r.cur] = nr3; bump(s); touched(r, 'Exchange rate', '1 ' + r.cur + ' = K' + nr3);
+    }
     r.rvItems = cd.items || null; if (r.rvItems) { r.rec = Math.round(r.rvItems.reduce(function (n, x) { return n + x.amount; }, 0) * 100) / 100; if (Math.abs(r.rec - r.amount) < 0.005) { delete r.rec; delete r.rvItems; } } else delete r.rvItems;
     if (r.rev1.nature) r.nature = r.rev1.nature; r.revRec = r.rev1.recommend || 'yes'; r.revJust = r.rev1.just || ''; r.revNote = finText(d.note, 200) || r.rev1.note || '';
     r.revBy = r.rev1.by; r.revAt = nowIso; r.checkBy = { by: u.name, at: nowIso }; delete r.rvDraft; delete r.revLater;
@@ -1356,7 +1391,7 @@ function finApply(db, u, op, nowIso, store, info) {
     if (!d.line && !toRev2) return fail('line');
     if (['P1', 'P2', 'P3'].indexOf(d.prio) < 0 && !(toRev2 && !d.prio)) return fail('prio');
     if (!finIsDate(d.needed)) return fail('date');
-    var notice2 = finWorkDays(r.created, d.needed), em2 = notice2 < s.noticeDays;
+    var notice2 = finWorkDays(r.created, d.needed), em2 = notice2 < finNotice(s, r.section);
     var reason2 = finText(d.reason, 60) || r.reason, why2 = finText(d.why, 200) || r.why;
     if (em2 && (!reason2 || !why2)) return fail('reason');
     if (!r.versions) r.versions = [];
@@ -1364,14 +1399,23 @@ function finApply(db, u, op, nowIso, store, info) {
     r.items = bundle2 ? bundle2.items : null; r.people = ppl2;
     r.food = food2 || null; r.parts = bundle2 ? null : finParts(d.parts, Math.round(amount2 * 100) / 100);
     r.what = what2; r.amount = Math.round(amount2 * 100) / 100; r.line = String(d.line || ''); r.lineName = finText(d.lineName, 120); r.prio = d.prio || ''; r.needed = d.needed;
-    r.pay = d.pay === 'cash' ? 'cash' : 'bank'; r.notice = notice2; r.emergency = em2; r.reason = em2 ? reason2 : ''; r.why = em2 ? why2 : '';
+    r.pay = d.pay === 'cash' ? 'cash' : 'bank'; if (d.supplier != null) r.supplier = finText(d.supplier, 80); r.friday = r.pay === 'bank' && !!d.friday; r.notice = notice2; r.emergency = em2; r.reason = em2 ? reason2 : ''; r.why = em2 ? why2 : '';
     if (d.purpose != null) r.purpose = finText(d.purpose, 300);
+    if (d.cur !== undefined && !r.month) { if (d.cur) { if (!finCur(d.cur) || !(Number(d.rate) > 0) || !(Number(d.curAmount) > 0)) return fail('rate'); r.cur = d.cur; r.rate = Math.round(Number(d.rate) * 10000) / 10000; r.curAmount = Math.round(Number(d.curAmount) * 100) / 100; r.rateBy = ''; } else { r.cur = ''; r.rate = 0; r.curAmount = 0; r.rateBy = ''; } }
     if (d.ends != null) r.ends = finIsDate(d.ends) ? d.ends : '';       /* the ending date of the paper form (Mauro, 2/12) */
     if (d.planned != null) r.planned = finPlanned(d.planned);
     var q2 = saveFile(d.photo, 'quotation-' + r.id + '-' + ((r.revised || 0) + 1)); if (q2) r.quoteFile = q2;
     r.status = toRev2 ? 'Review' : 'Waiting'; r.revised = (r.revised || 0) + 1; r.revisedAt = nowIso; r.askedNote = r.note; r.askedBy = r.noteBy === 'review' ? r.decidedBy : ''; r.decidedBy = ''; r.decidedAt = ''; r.week = '';
     if (toRev2) { r.revBy = ''; r.revAt = ''; r.revNote = ''; delete r.rec; delete r.rvItems; delete r.revRec; delete r.revJust; delete r.rev1; delete r.rvDraft; var st2 = finRoute(db.users, u, r.section); if (st2) r.stage = st2; else delete r.stage; }
     touched(r, 'Sent again after revision', what2 + ' K' + r.amount);
+    return { ok: true };
+  }
+  /* beta 1.40 (Gigi Bonta test, 20/12): who asked takes the request back to change it, until the Director decides; the change shows in the steps */
+  if (t === 'req_take') {
+    if (r.by !== u.id && r.behalfId !== u.id && !finCanAskFor(u, r.section)) return fail('role');
+    if (['Review', 'Waiting', 'Next week'].indexOf(r.status) < 0) return fail('status');
+    r.status = 'To revise'; r.note = 'Taken back by ' + u.name + ' to change it'; r.noteBy = 'self'; r.decidedBy = ''; r.decidedAt = ''; r.week = '';
+    touched(r, 'Taken back to change', '');
     return { ok: true };
   }
   /* the Accountant says on which day an approved request will be paid */
