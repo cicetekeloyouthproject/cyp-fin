@@ -18,6 +18,13 @@ var FIN_DEPTS = [['TRA', 'Transport', 'S'], ['MEW', 'Mechanics workshop', 'S'], 
    Each department pays from one account; the commercial departments are the accounts themselves. */
 var FIN_ACCTS = [['SOC', 'Social', 'S'], ['FRM', 'Agriculture', 'C'], ['GIG', 'Gigi Bonta', 'C'], ['IGA', 'IGA', 'C'], ['MML', 'Mealie Meal', 'C'], ['PIG', 'Piggery', 'C']];
 var FIN_ACCT_OF = { ELE: 'IGA', CPP: 'IGA' };
+/* beta 1.42 (Chiwele, 21/12): more account lines, social or commercial, added in the app (settings.acctLines); FIN_ACCTS holds them after finAcctsLoad */
+var FIN_ACCTS0 = FIN_ACCTS.slice();
+function finAcctsLoad(s) {
+  FIN_ACCTS.length = 0; for (var i = 0; i < FIN_ACCTS0.length; i++) FIN_ACCTS.push(FIN_ACCTS0[i]);
+  var L = s && s.acctLines; if (L && L.length) for (var j = 0; j < L.length; j++) if (L[j] && L[j].id && L[j].name && !L[j].off) FIN_ACCTS.push([L[j].id, L[j].name, L[j].part === 'C' ? 'C' : 'S']);
+  return FIN_ACCTS;
+}
 function finIsAcct(id) { for (var i = 0; i < FIN_ACCTS.length; i++) if (FIN_ACCTS[i][0] === id) return true; return false; }
 function finOldDept(code) { for (var i = 0; i < FIN_DEPTS.length; i++) if (FIN_DEPTS[i][0] === code) return FIN_DEPTS[i][3] === 'old'; return false; }
 /* the account a department pays from: the social part has one account, the commercial part one for each activity */
@@ -235,7 +242,12 @@ function finFixLeft(db, f, ym) {
 }
 function finAside(db, acct, ym) { return Math.round(finArr((db.settings || {}).fixed).filter(function (f) { return f.acct === acct; }).reduce(function (n, f) { return n + finFixLeft(db, f, ym); }, 0) * 100) / 100; }
 function finAvail(db, code, ym) {
-  var acct = finAcct(code), s = db.settings || {}, list = acct === 'SOC' ? (s.cash || []) : ((s.bank || {})[acct] || []), last = list.length ? list[list.length - 1] : null;
+  var acct = finAcct(code), v = finAvailA(db, acct, ym);
+  if (acct === 'SOC') for (var i = 0; i < FIN_ACCTS.length; i++) if (FIN_ACCTS[i][2] === 'S' && FIN_ACCTS[i][0] !== 'SOC') { var x = finAvailA(db, FIN_ACCTS[i][0], ym); if (x != null) v = Math.round(((v || 0) + x) * 100) / 100; }
+  return v;
+}
+function finAvailA(db, acct, ym) {
+  var s = db.settings || {}, list = acct === 'SOC' ? (s.cash || []) : ((s.bank || {})[acct] || []), last = list.length ? list[list.length - 1] : null;
   var keys = acct === 'SOC' ? Object.keys(s.weeks || {}).sort() : [];
   if (!last && !keys.length) return null;
   var sum = last ? last.amount : 0;
@@ -969,6 +981,18 @@ function finApply(db, u, op, nowIso, store, info) {
   }
   /* the payment voucher of the dossier (beta 1.20): after the payment, several paid requests on one voucher, as on paper */
   /* beta 1.27: the fixed payments of each account (Chiwele): an estimate, then the real amount when paid */
+  if (t === 'acct_line') {
+    if (!finPays(u) && u.role !== 'director' && !u.admin) return fail('role');
+    if (!db.settings) db.settings = {};
+    var aL = db.settings.acctLines || (db.settings.acctLines = []), aid2 = String(d.id || ''), ax = finFind(aL, aid2);
+    if (d.clear) { if (!ax) return fail('id'); ax.off = true; bump(db.settings); audit('Account line taken off', ax.name); finAcctsLoad(db.settings); return { ok: true }; }
+    var aname = finText(d.name, 40); if (!aname) return fail('fields');
+    for (var ai2 = 0; ai2 < FIN_ACCTS.length; ai2++) if (FIN_ACCTS[ai2][1].toLowerCase() === aname.toLowerCase() && FIN_ACCTS[ai2][0] !== aid2) return fail('id');
+    if (!ax) { if (!/^AC[0-9a-z]{3,14}$/.test(aid2) || finIsAcct(aid2)) return fail('fields'); ax = { id: aid2, part: d.part === 'C' ? 'C' : 'S' }; aL.push(ax); }
+    ax.name = aname; if (d.no != null) ax.no = finText(d.no, 40); if (d.bank != null) ax.bank = finText(d.bank, 60); ax.by = u.name; ax.at = nowIso;
+    bump(db.settings); audit('Account line', aname + (ax.part === 'C' ? ', commercial' : ', social')); finAcctsLoad(db.settings);
+    return { ok: true };
+  }
   if (t === 'fixed_save' || t === 'fixed_paid') {
     if (!finPays(u) && u.role !== 'director' && !u.admin) return fail('role');
     if (!db.settings) db.settings = {};
@@ -983,6 +1007,7 @@ function finApply(db, u, op, nowIso, store, info) {
       /* beta 1.34 (Chiwele, 17/12): another payment that comes back every month (rent, a loan), with its name */
       if ((fx ? fx.kind : d.kind) === 'other' && !finText(d.name, 60) && !(fx && fx.name)) return fail('fields');
       if (!fx) { fx = { id: String(d.id), acct: String(d.acct), kind: d.kind }; fl.push(fx); }
+      else if (String(d.acct) !== fx.acct) { if ((fx.kind === 'vat' || fx.kind === 'profit') && String(d.acct) === 'SOC') return fail('fields'); if (fx.kind !== 'other' && fl.some(function (f) { return f !== fx && f.acct === String(d.acct) && f.kind === fx.kind; })) return fail('id'); audit('Fixed payment account', fx.kind + ' ' + fx.acct + ' to ' + d.acct); fx.acct = String(d.acct); }
       if (fx.kind === 'other' && finText(d.name, 60)) fx.name = finText(d.name, 60);
       if (d.day != null && d.day !== '') { var fdy = Number(d.day); if (!(fdy >= 1 && fdy <= 31 && fdy === Math.floor(fdy))) return fail('fields'); fx.day = fdy; }
       if (d.every != null && d.every !== '') { var fev = Number(d.every); if (!(fev >= 1 && fev <= 12 && fev === Math.floor(fev))) return fail('fields'); fx.every = fev; }
@@ -1380,6 +1405,9 @@ function finApply(db, u, op, nowIso, store, info) {
   if (t === 'req_edit') {
     if (r.by !== u.id && !finCanAskFor(u, r.section)) return fail('role');
     if (r.status !== 'To revise') return fail('status');
+    /* beta 1.42 (Elena, 21/12): the department can be chosen again; the request is reviewed again on its new road */
+    var sec2 = d.section != null && String(d.section) !== r.section && !r.month ? String(d.section) : '';
+    if (sec2 && (!/^[A-Z]{3}$/.test(sec2) || !finCanAskFor(u, sec2))) return fail('section');
     var what2 = finText(d.what, 160), amount2 = Number(d.amount), bundle2 = null, ppl2 = 0, toRev2 = false;
     if (r.month) { bundle2 = finItems(d.items); if (!bundle2) return fail('amount'); amount2 = bundle2.sum; d.line = 'monthly'; d.lineName = bundle2.items.length + (bundle2.items.length === 1 ? ' budget line' : ' budget lines'); }
     else if (d.items) { bundle2 = finItems(d.items, true, finReviewOn(s)); if (!bundle2) return fail('items'); amount2 = bundle2.sum; toRev2 = finOpenLines(bundle2.items); if (toRev2) { d.line = ''; d.lineName = ''; } else finItemLine(bundle2, d); ppl2 = finPeople(d.people); if (ppl2 < 0) return fail('food'); }
@@ -1405,6 +1433,7 @@ function finApply(db, u, op, nowIso, store, info) {
     if (d.ends != null) r.ends = finIsDate(d.ends) ? d.ends : '';       /* the ending date of the paper form (Mauro, 2/12) */
     if (d.planned != null) r.planned = finPlanned(d.planned);
     var q2 = saveFile(d.photo, 'quotation-' + r.id + '-' + ((r.revised || 0) + 1)); if (q2) r.quoteFile = q2;
+    if (sec2) { touched(r, 'Department changed', r.section + ' to ' + sec2); r.section = sec2; if (finReviewOn(s)) toRev2 = true; }
     r.status = toRev2 ? 'Review' : 'Waiting'; r.revised = (r.revised || 0) + 1; r.revisedAt = nowIso; r.askedNote = r.note; r.askedBy = r.noteBy === 'review' ? r.decidedBy : ''; r.decidedBy = ''; r.decidedAt = ''; r.week = '';
     if (toRev2) { r.revBy = ''; r.revAt = ''; r.revNote = ''; delete r.rec; delete r.rvItems; delete r.revRec; delete r.revJust; delete r.rev1; delete r.rvDraft; var st2 = finRoute(db.users, u, r.section); if (st2) r.stage = st2; else delete r.stage; }
     touched(r, 'Sent again after revision', what2 + ' K' + r.amount);
@@ -1570,6 +1599,7 @@ function finHandle(req, store) {
   /* beta 1.33: the database was copied to the script of the project's Google account; every phone learns the new address here and goes on there by itself */
   var mv = store.moved ? store.moved() : ''; if (mv) return { ok: false, error: 'moved', url: mv };
   var db = store.load() || finNewDb(), now = store.now(), a = req.action, i;
+  finAcctsLoad(db.settings);
   function pub() { var out = []; for (var k = 0; k < db.users.length; k++) out.push(finPublicUser(db.users[k])); return out; }
 
   var g = finGoogle(store);
