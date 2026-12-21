@@ -173,7 +173,7 @@ img.photo{max-width:100%;border:1px solid var(--line)}
 <script src="core.js"></script>
 <script>
 'use strict';
-var FIN_VERSION = 'beta 1.40';
+var FIN_VERSION = 'beta 1.41';
 
 /* ================= small tools ================= */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -1090,6 +1090,17 @@ function tabCounts() {
   return n;
 }
 function badge(n) { return n ? '<span class="cyp-badge" aria-hidden="true">' + (n > 99 ? '99+' : n) + '</span>' : ''; }
+/* beta 1.41: switch to another person from the initials, for a site admin with Google (as CYP EDU 1.69) */
+function asMenu() {
+  if (S.asId && S.real) return '<div class="cyp-card card" id="who-as"><div class="s">You are in as ' + esc(S.me.name) + '.</div><button type="button" class="cyp-btn btn" id="who-back" data-a="asExit">Back to ' + esc(S.real.me.name) + '</button></div>';
+  if (!S.me.admin) return '';
+  if (!gOn()) return '<div class="cyp-card card" id="who-as"><div class="s m">Enter as another person works when people sign in with Google.</div></div>';
+  var us = V().users.filter(function (u) { return u.id !== S.me.id && u.active !== false && !u.deleted; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+  if (!us.length) return '';
+  return '<div class="cyp-card card" id="who-as"><div class="cyp-field field"><label for="who-as-id">Enter as another person</label><select class="cyp-input in" id="who-as-id" data-m="asId"><option value="">Choose a person</option>' +
+    us.map(function (u) { return '<option value="' + esc(u.id) + '"' + (S.ui.m.asId === u.id ? ' selected' : '') + '>' + esc(u.name + ' · ' + roleText(u)) + '</option>'; }).join('') + '</select><span class="cyp-field__help">You see the app as this person. What you do is saved with both names.</span></div>' +
+    '<button type="button" class="cyp-btn btn" id="who-as-go" data-a="asPick">' + di('user') + 'Enter as this person</button></div>';
+}
 function meDisc() { var w = String(S.me.name || '').replace(/[^A-Za-z\s\/.-]/g, '').split(/[\s\/.-]+/).filter(function (x) { return !!x; }), ini = (w.length > 1 ? w[0][0] + w[w.length - 1][0] : (w[0] || '?').slice(0, 2)).toUpperCase(); return '<button type="button" class="cyp-disc cyp-disc--sm fin-me" id="bar-me" data-a="whoMenu" aria-label="Signed in as ' + esc(S.me.name) + '. Your menu" title="' + esc(S.me.name) + '">' + esc(ini) + '</button>'; }
 function head() {
   var sw = syncWord(), h = (S.asId && S.me ? '<div class="fin-as" id="as-bar" role="status"><span>You are in as ' + esc(String(S.me.name).replace(/ \(entered by .*\)$/, '')) + '. What you do is written with your name too.</span><button type="button" class="cyp-btn btn fin-wauto" id="as-exit" data-a="asExit">Back to me</button></div>' : '') + '<header class="cyp-appbar cyp-appbar--fixed"><span class="cyp-appbar__plate"><img src="ds/cyp-fin.svg" alt="CYP FIN"></span><span class="cyp-appbar__where" id="bar-where" aria-hidden="true"></span>' + (comCan() ? '<button type="button" class="cyp-appbar__action" id="bar-comment" aria-label="Comment" data-a="comStart">' + di('message-square') + '</button>' : '') + '<span class="cyp-appbar__sync" id="sync-state">' + di(sw[0]) + '<span class="fin-sync-w">' + sw[1] + '</span></span>' + (S.me && S.ui.screen === 'main' ? meDisc() + '<button type="button" class="cyp-appbar__action fin-bar-set" id="bar-set" data-a="tab" data-id="set"' + (S.ui.tab === 'set' ? ' aria-current="page"' : '') + '>' + di('settings') + '<span>Settings</span></button>' : '') + '</header>';
@@ -3496,7 +3507,7 @@ function modal() {
   }
   if (x.type === 'who') {
     var wq = myQueue().length;
-    h += '<h1>' + esc(S.me.name) + '</h1><div class="b">' + esc(titleOf(S.me)) + '</div><div class="s m">' + esc(roleText(S.me)) + '</div>' + (wq ? '<div class="s">' + wq + ' not sent yet. They go when you enter again with internet.</div>' : '') + '<div class="btns"><button type="button" class="cyp-btn cyp-btn--primary btn pri" id="who-out" data-a="signOut">Sign out</button>' + close + '</div>';
+    h += '<h1>' + esc(S.me.name) + '</h1><div class="b">' + esc(titleOf(S.me)) + '</div><div class="s m">' + esc(roleText(S.me)) + '</div>' + (wq ? '<div class="s">' + wq + ' not sent yet. They go when you enter again with internet.</div>' : '') + asMenu() + '<div class="btns"><button type="button" class="cyp-btn cyp-btn--primary btn pri" id="who-out" data-a="signOut">Sign out</button>' + close + '</div>';
   }
   if (x.type === 'plan') {
     var PL = LINE[x.id], pms = m.months || [];
@@ -4769,6 +4780,7 @@ var H = {
     S.real = { me: S.me, cache: S.cache, cred: S.cred }; S.asId = t.id; S.me = t; S.cache = emptyCache(); fresh();
     S.ui = { screen: 'main', tab: tabsFor()[0][0], form: {}, modal: null, m: {}, month: '', pick: null, err: '', msg: '' }; window.scrollTo(0, 0); render(); sync();
   },
+  asPick: function () { var id = S.ui.m.asId; if (!id) { S.notices.push('Choose a person first.'); return render(); } S.ui.modal = null; H.asEnter({ dataset: { id: id } }); },
   asExit: function () {
     if (myQueue().length) { S.notices.push('Wait: the changes are still being sent.'); sync(); return render(); }
     asOff(); S.ui = { screen: 'main', tab: 'set', form: {}, modal: null, m: {}, month: '', pick: null, err: '', msg: '' }; window.scrollTo(0, 0); render(); sync();
