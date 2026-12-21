@@ -218,7 +218,7 @@ body .cyp-nav a:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 <script src="core.js"></script>
 <script>
 'use strict';
-var FIN_VERSION = 'beta 1.45';
+var FIN_VERSION = 'beta 1.45.1';
 
 /* ================= small tools ================= */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -429,7 +429,7 @@ function call(req) {
   });
 }
 /* beta 1.33: the database moved to the project's Google account. Only a web app of Google is taken (or the same host, for the tests) */
-var FIN_HOME = 'https://cicetekeloyouthproject.github.io/cyp-fin/', FIN_OLD_HOSTS = ['maurobif-blip.github.io'];
+var FIN_HOME = 'https://fin.cicetekelo.org/', FIN_OLD_HOSTS = ['maurobif-blip.github.io', 'cicetekeloyouthproject.github.io'];
 function onOldHome() { return FIN_OLD_HOSTS.indexOf(location.hostname) >= 0; }
 /* to the new address: with the link of this phone, or with what was in the address (a link for the staff, the demo) */
 function bridgeGo(c) {
