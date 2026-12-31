@@ -218,7 +218,8 @@ function finAcctLeft(db, q, skip) {
   });
 }
 /* beta 1.55 (Ana, 28/12): a request can wait for more than one reviewer by name (r.tos): the first who reviews it sends it on */
-function finNamed(r) { return r.to ? [r.to] : r.tos || []; }
+/* beta 1.69 (Ana, 30/12): the education review is of all its reviewers together, never of one by name. Who does it first sends it on */
+function finNamed(r) { return r.stage === 'E' ? [] : r.to ? [r.to] : r.tos || []; }
 /* has this request at its step: by name, or because the step is of his part */
 function finAtStep(u, r, any) { return finNamed(r).indexOf(u.id) >= 0 || (r.stage ? finRevParts(u).indexOf(r.stage) >= 0 : any ? finReviews(u, r.section) : finFinal(u, r.section)); }
 /* beta 1.63: another reviewer takes a review over when the one who has it is away: a finance reviewer of the department, or, in the first
@@ -340,9 +341,19 @@ function finTickTo(s, users, r) {
 function finForAct(a) { var k = a && typeof a === 'object' ? finText(a.k, 60) : ''; return k ? { k: k, p: finText(a.p, 60), n: finText(a.n, 120) || k } : null; }
 function finOpenLines(items) { for (var i = 0; i < (items || []).length; i++) if (!items[i].line) return true; return false; }
 
+/* beta 1.69 (Mauro, 31/12): from January 2027 the number of a request has the month and the year, and starts again from 001 every month.
+   The requests of before keep R0001, R0002... The day is the one written on the request */
+var FIN_CODES_FROM = '2027-01';
+function finNextNo(db, day) {
+  var m = String(day || '').slice(0, 7); if (m < FIN_CODES_FROM) { db.seq++; return 'R' + ('000' + db.seq).slice(-4); }
+  if (!db.codes) db.codes = {}; var n = db.codes[m] = (db.codes[m] || 0) + 1;
+  return 'R' + m.slice(5) + m.slice(2, 4) + '-' + (n < 10 ? '00' : n < 100 ? '0' : '') + n;      /* R0127-001: January 2027, the first one (Mauro, 31/12) */
+}
+/* the order of two numbers: the old ones first, then by month */
+function finNoKey(no) { var m = /^R(\d\d)(\d\d)-(\d+)$/.exec(String(no || '')); return m ? (Number(m[2]) * 100 + Number(m[1])) * 100000 + Number(m[3]) : Number(String(no || '').replace(/\D/g, '')) || 0; }
 function finNewDb() {
   return { v: 1, rev: 0, seq: 0, users: [], requests: [], deadlines: [], comments: [], vouchers: [],
-    settings: { rev: 0, noticeDays: 5, approvalDay: 1, dayV2: true, codeV2: '2026-12-21', codeRev: 0, countFrom: '2026-12-01', weeks: {}, weeksExp: {}, weeksDate: {}, plan: {}, monthly: ['SCH', 'FAM'] }, opIds: [] };
+    settings: { rev: 0, noticeDays: 5, approvalDay: 1, dayV2: true, codeV2: '2026-12-21', codeRev: 0, namesV2: '2026-12-31', matesV1: '2026-12-31', countFrom: '2026-12-01', weeks: {}, weeksExp: {}, weeksDate: {}, plan: {}, monthly: ['SCH', 'FAM'] }, opIds: [] };
 }
 
 /* ---- dates: plain yyyy-mm-dd strings, no time zones inside ---- */
@@ -433,7 +444,17 @@ function finLower(r, a) {
   r.amount = a;
 }
 function finPublicUser(u) {
-  return { id: u.id, name: u.name, title: u.title || '', role: u.role, sections: u.sections || [], reviews: u.reviews || [], revBy: u.revBy || '', revDepts: u.revDepts || [], deleted: !!u.deleted, admin: !!u.admin, bankGo: !!u.bankGo, transfers: !!u.transfers, stmt: !!u.stmt, acctSee: u.acctSee, depDir: Array.isArray(u.depDir) ? u.depDir : [], active: u.active !== false, salt: u.salt, rev: u.rev || 0, sig: u.sig || '' };
+  return { id: u.id, name: u.name, title: u.title || '', role: u.role, sections: u.sections || [], reviews: u.reviews || [], revBy: u.revBy || '', revDepts: u.revDepts || [], deleted: !!u.deleted, admin: !!u.admin, mates: !!u.mates, bankGo: !!u.bankGo, transfers: !!u.transfers, stmt: !!u.stmt, acctSee: u.acctSee, depDir: Array.isArray(u.depDir) ? u.depDir : [], active: u.active !== false, salt: u.salt, rev: u.rev || 0, sig: u.sig || '' };
+}
+/* the person's own copy: with the account for the reimbursements */
+function finMe(u) { var o = finPublicUser(u); if (u.payTo) o.payTo = u.payTo; return o; }
+/* beta 1.69 (Mauro, 31/12): the people of School, Family and Sports see what the others of these sections asked, to read only: what, how much and where it is */
+var FIN_MATE_SECS = ['SCH', 'FAM', 'FOO', 'BAS', 'TEN', 'GOL'];
+function finShares(u, r) { return !!u.mates && !finSeesAll(u) && !r.draft && !!r.no && FIN_MATE_SECS.indexOf(r.section) >= 0 && !finSeesRequest(u, r); }
+function finShareRow(r) {
+  if (r.erased || finKind(r)) return { id: r.id, rev: r.rev, erased: true };      /* the salaries of a section are not for the others to read */
+  return { id: r.id, rev: r.rev, no: r.no, section: r.section, what: r.what, amount: r.amount, asked: r.asked, byName: finPlainName(r.byName), behalf: r.behalf || '', created: r.created, needed: r.needed, received: r.received, status: r.status, supplier: r.supplier || '', purpose: r.purpose || '', reimb: !!r.reimb,
+    items: (r.items || []).map(function (i) { return { what: i.what, qty: i.qty, unit: i.unit || '', price: i.price, amount: i.amount }; }) };
 }
 function finFind(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
 function finHasSection(u, code) { return (u.sections || []).indexOf(code) >= 0; }
@@ -465,6 +486,35 @@ function finSameName(users, n, x) {
   if (a.indexOf(p + ' ') !== 0) return false;
   for (var i = 0; i < (users || []).length; i++) { var o = users[i], b = finPlainName(o.name); if (o.id !== x.id && o.active !== false && !o.deleted && (b === p || b.indexOf(p + ' ') === 0)) return false; }
   return true;
+}
+/* beta 1.69 (Mauro, 31/12): a name changed in People changes also in what was written before. name(text) gives the new name, or the same text.
+   The words of the people (what they ask, notes, comments) stay, except Vadya, which is spelled Vadia */
+var FIN_NAME_KEEP = ['id', 'what', 'supplier', 'lineName', 'purpose', 'text', 'target', 'page', 'email', 'sig', 'salt', 'cred', 'status', 'no'];
+function finNamesIn(x, name) {
+  if (typeof x === 'string') return x.indexOf('@') >= 0 ? x : name(x);
+  if (!x || typeof x !== 'object') return x;
+  for (var k in x) if (Object.prototype.hasOwnProperty.call(x, k) && FIN_NAME_KEEP.indexOf(k) < 0) x[k] = finNamesIn(x[k], name);
+  return x;
+}
+/* "Elena (entered by Ana)": the two names, one at a time */
+function finNameEach(s, one) { var m = /^(.*) \(entered by (.*)\)$/.exec(s); return m ? one(m[1]) + ' (entered by ' + one(m[2]) + ')' : one(s); }
+function finRename(db, name, changed) {
+  ['requests', 'vouchers'].forEach(function (k) { (db[k] || []).forEach(function (r) {
+    var was = JSON.stringify(r); finNamesIn(r, name);
+    var a = r.by && r.byName ? finFind(db.users, r.by) : null, b = r.behalfId && r.behalf ? finFind(db.users, r.behalfId) : null, e = a ? / \(entered by .*\)$/.exec(r.byName) : null;
+    if (a && !a.deleted) r.byName = a.name + (e ? e[0] : ''); if (b && !b.deleted) r.behalf = b.name;
+    if (JSON.stringify(r) !== was) changed(r, k);
+  }); });
+  (db.comments || []).forEach(function (c) { var n = finNameEach(String(c.byName || ''), name), a = c.by ? finFind(db.users, c.by) : null; if (a && !a.deleted && c.byName.indexOf(' (entered by ') < 0) n = a.name; if (n !== c.byName) { c.byName = n; changed(c, 'comments'); } });
+  var s0 = JSON.stringify(db.settings); finNamesIn(db.settings, name); if (JSON.stringify(db.settings) !== s0) changed(db.settings, 'settings');
+}
+/* the first name written before the family name was added: Elena, now Elena Belluzzi, when it can be one person only */
+function finFullName(users, s) {
+  s = s.replace(/\bVadya\b/g, 'Vadia'); if (!s || s.length > 60) return s;
+  return finNameEach(s, function (p) {
+    if (users.some(function (x) { return x.name === p; })) return p;
+    var l = users.filter(function (x) { return x.active !== false && !x.deleted && finSameName(users, p, x); }); return l.length === 1 ? l[0].name : p;
+  });
 }
 /* beta 1.65 (Mauro, 30/12, "for now take off Elisabeth from the equation"): once somebody follows the vouchers, every finance reviewer does. Mulenga
    has the steps of Chiwele: proof of payment, withdrawal slip, receipts with their tick, store. To give Elisabeth her step again: true here */
@@ -619,8 +669,9 @@ var FIN_PRIVATE_STEPS = ['Reviewed', 'Reviewed by the education office', 'Taken 
 function finPrivate(u, r) { return !(finSeesAll(u) || finReviews(u, r.section) || finAtStep(u, r)); }
 /* the copy of a request for who asked: no justification, comments or drafts of the review */
 function finForUser(u, r) {
-  if (!finPrivate(u, r)) return r;
   var c = {}, k;
+  if (r.payTo && !finPayToSee(u, r)) { for (k in r) if (Object.prototype.hasOwnProperty.call(r, k) && k !== 'payTo') c[k] = r[k]; r = c; c = {}; }
+  if (!finPrivate(u, r)) return r;
   for (k in r) if (Object.prototype.hasOwnProperty.call(r, k) && ['revJust', 'revNote', 'rvDraft', 'rev1'].indexOf(k) < 0) c[k] = r[k];
   if (r.noteBy === 'director' && r.status === 'Review') c.note = '';
   if (r.trail) c.trail = r.trail.map(function (x) { return FIN_PRIVATE_STEPS.indexOf(x.what) >= 0 ? { at: x.at, by: x.by, what: x.what, detail: '' } : x; });
@@ -652,235 +703,26 @@ function finWhere(users, r, today) {
 function finCanAskFor(u, code) { return finHasSection(u, code) || u.role === 'accountant' || (u.role === 'head' && !(u.sections || []).length); }
 /* beta 1.49 (Mauro, 24/12): everyone can send a request; who is not a Collector of requisitions sends it on behalf of a department.
    It is a right to ask only: the requests of the others are changed as before by who has the department (finCanAskFor) */
+function finOwns(u, r) { return r.by === u.id || r.behalfId === u.id || finHasSection(u, r.section) || u.role === 'accountant'; }
 function finAsks(u, code) { return finCanAskFor(u, code) || u.role === 'director' || u.role === 'viewer' || u.role === 'vouchers'; }
 /* the dates of the agenda are kept by the Accountant, the Director and the administrator; a section head sees them and asks */
 function finCanDeadline(u, code) { return u.role === 'director' || u.role === 'accountant' || !!u.admin; }
 /* The comments a version answered. Each line: what to write on the comment, who wrote it ('' = anyone), its first words ('' = any),
    written after this time, written before this time ('' = no limit). The times are those of the database (UTC).
-   At every sync the database closes the open comments that match. A comment the administrator opens again stays open. */
+   At every sync the database closes the open comments that match. A comment the administrator opens again stays open.
+   Only the last version is here: the comments of before are closed already (beta 1.69). */
 var FIN_ANSWERED = [
-  ['test comment', 'Claude (test)', 'Test comment from the demo', '', ''],
-  ['answered in alpha 0.5', '', '', '2026-11-16T08:30:00.000Z', '2026-11-16T13:00:00.000Z'],
-  ['answered in alpha 0.9', '', '', '2026-11-16T13:00:00.000Z', '2026-11-17T09:00:00.000Z'],
-  ['answered in alpha 0.12', '', '', '2026-11-17T09:00:00.000Z', '2026-11-17T13:00:00.000Z'],
-  ['answered in alpha 0.14', '', '', '2026-11-17T13:00:00.000Z', '2026-11-17T13:20:00.000Z'],
-  ['answered in alpha 0.23', 'Ana', 'I want only 4 roles', '2026-11-23T00:00:00.000Z', '2026-11-24T00:00:00.000Z'],
-  ['answered in alpha 0.23', 'Ana', 'Instead of accountant', '2026-11-23T00:00:00.000Z', '2026-11-24T00:00:00.000Z'],
-  ['answered in alpha 0.24', 'Ana', 'I don', '2026-11-23T11:30:00.000Z', '2026-11-23T13:30:00.000Z'],
-  ['answered in alpha 0.24', 'Ana', 'there is an issue, of when i create a user', '2026-11-23T11:30:00.000Z', '2026-11-23T13:30:00.000Z'],
-  ['answered in alpha 0.24', 'Ana', 'administrator should be able to see all', '2026-11-23T11:30:00.000Z', '2026-11-23T13:30:00.000Z'],
-  ['answered in beta 1.3', 'Ana', 'take out the :', '2026-11-24T06:00:00.000Z', '2026-11-24T08:00:00.000Z'],
-  ['answered in beta 1.3', 'Mr. Chiwele', 'When clicking on back', '2026-11-24T06:00:00.000Z', '2026-11-24T08:00:00.000Z'],
-  ['answered in beta 1.3', 'Mr. Chiwele', 'Expected in euros', '2026-11-24T06:00:00.000Z', '2026-11-24T08:00:00.000Z'],
-  ['answered in beta 1.3', 'Mr. Chiwele', 'This zone has too many text', '2026-11-24T06:00:00.000Z', '2026-11-24T08:00:00.000Z'],
-  ['answered in beta 1.6', 'Madame Chisha', 'When I click on the different priorities', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Christoph', 'There should a choice', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Christoph', 'I think the prirority', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Christoph', 'The department should be here', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Ana', 'Here the roles should be', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Ana', 'Pay and other should be added after', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.6', 'Madame Chisha', 'Say: Uplaod', '2026-11-24T07:00:00.000Z', '2026-11-24T13:00:00.000Z'],
-  ['answered in beta 1.10', 'Mauro Bifulco', 'In the reviwers there are three roles', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mauro Bifulco', 'In the administration of users', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mauro Bifulco', 'take out the option', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mauro Bifulco', 'For each user can plus', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mulenga', 'the sending to the director', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mulenga', 'Add the option of', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mulenga', 'this is asked directly by mulenga', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Mulenga', 'Add a category: nature', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Stefano Maradini', 'Sould be expected in euros', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Christoph', 'It’s quite slow', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Christoph', 'There is a bug. I have to click', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Christoph', 'In all the screens make an option', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Christoph', 'The box to enter the date', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Christoph', 'Take out the budget breakdown', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.10', 'Ana', 'Can you put the', '2026-11-24T00:00:00.000Z', '2026-11-26T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Clement', 'This page is also very confusing', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Clement', 'I feel justification and comments', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Stefano Maradini', 'Stefano/Director can put an emergency', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Stefano Maradini', 'There should be an indication of the week', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Stefano Maradini', 'Add a column with the day', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Stefano Maradini', 'add a columns for the number', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Stefano Maradini', 'In generall this page has too much', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Mauro Bifulco', 'Can we add a sepereation', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Mauro Bifulco', 'When editing the profile', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Mauro Bifulco', 'Instead of Head of section', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Mauro Bifulco', 'What does left represent', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Vadia', 'even If i didn', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.12', 'Vadia', 'put again the sing out', '2026-11-25T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Vadia', 'visualisation of the history is not nice', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Vadia', 'put icon sign out top right', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'che significa group request', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'the history is nice but', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'posisble duplicate with what', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'better if written approved', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'Take out the postpone button', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'When they choose the activity', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Christopher Mulenga', 'Put the option of not being part', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Stefano Maradini', 'Can you put the left column', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Mauro Bifulco', 'istead of opening the whole request', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Mauro Bifulco', 'This has to be clearer', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Mauro Bifulco', 'put a filter on the request category', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.13', 'Mauro Bifulco', 'The director should be able to revise', '2026-11-30T00:00:00.000Z', '2026-12-03T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Mauro Bifulco', 'When deciding the role of the reviwer', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Vadia', 'Delete this part of reviwed', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'It would be interesting to help make', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'I think there should be another category', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'Make the visual coherent and aligned', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'There should also be a history of the reviewed', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'The reviwer of the social part should also have', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Christopher Mulenga', 'Take out this option of linking requests', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Christopher Mulenga', 'The reviewer doesn', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Stefano Maradini', 'Nice but can be even more clear visually', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Stefano Maradini', 'Back to reviwer, and ask to revise is the same', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Stefano Maradini', 'This page should be only of Weekly decisions', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Stefano Maradini', 'For the whole app whenever there is a page', '2026-12-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z'],
-  ['answered in beta 1.14', 'Clement', 'it', '2026-12-01T09:05:00.000Z', '2026-12-01T09:12:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'I think it would be nice to have an overview', '2026-12-02T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'take out reviwed', '2026-12-02T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'we know , we are in the director page', '2026-12-02T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'What does this mean', '2026-12-02T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'i would like to seperate the social from the commercial', '2026-12-02T00:00:00.000Z', '2026-12-06T00:00:00.000Z'],
-  ['answered in beta 1.17', 'Stefano Maradini', 'It', '2026-12-02T10:00:00.000Z', '2026-12-02T12:00:00.000Z'],
-  ['answered in beta 1.18', 'Stefano Maradini', 'In general this platform', '2026-12-04T00:00:00.000Z', '2026-12-08T00:00:00.000Z'],
-  ['answered in beta 1.18', 'Stefano Maradini', 'we also have to see', '2026-12-04T00:00:00.000Z', '2026-12-08T00:00:00.000Z'],
-  ['answered in beta 1.18', 'Stefano Maradini', 'if we undo an approved', '2026-12-04T00:00:00.000Z', '2026-12-08T00:00:00.000Z'],
-  ['answered in beta 1.18', 'Stefano Maradini', 'Make it standardised', '2026-12-04T00:00:00.000Z', '2026-12-08T00:00:00.000Z'],
-  ['answered in beta 1.18', 'Chiwele', 'I don', '2026-12-04T05:00:00.000Z', '2026-12-04T08:00:00.000Z'],
-  ['answered in beta 1.19', 'Stefano Maradini', 'Put the buttons in a logical', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  ['answered in beta 1.19', 'Stefano Maradini', 'In fact put send back', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  ['answered in beta 1.19', 'Stefano Maradini', 'Adjust UI', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  ['answered in beta 1.19', 'Stefano Maradini', 'The visualisation of this page', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  ['answered in beta 1.19', 'Mauro', 'The hyperlink here goes back up', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  ['answered in beta 1.19', 'Mauro', 'Put the option to also install units', '2026-12-04T11:00:00.000Z', '2026-12-04T12:00:00.000Z'],
-  /* beta 1.21: the comments of 8/12 (Elisabeth, Mauro Bifulco); the names are left out, the words and the hours are enough */
-  ['answered in beta 1.21', '', 'I think it should be subsequent', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'Can this whole editing of the page', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'Any information here should be able to be revised', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'Should be able to save the draft', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'here its should be two seperate parts', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'Here the paid requisitions should be a list', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'even if a requisistions is outside a budget line', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', "'funding and cash' is a duplication", '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', '‘funding and cash’ is a duplication', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'there are three tranches', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'I think the decisions approved and pay', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z'],
-  ['answered in beta 1.21', '', 'I don', '2026-12-08T08:00:00.000Z', '2026-12-08T13:00:00.000Z']
-  /* beta 1.29: the comments of 9/12 and 11/12 answered in betas 1.24 and 1.25, and those of 15/12 */,
-  ['answered in beta 1.24', '', 'i think there should be another tab called draft', '2026-12-09T05:00:00.000Z', '2026-12-09T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'in the tab where the drafts', '2026-12-09T05:00:00.000Z', '2026-12-09T13:00:00.000Z'],
-  ['answered in beta 1.24', '', 'can this be visual', '2026-12-09T05:00:00.000Z', '2026-12-09T13:00:00.000Z'],
-  ['answered in beta 1.24', '', 'the reviwer can', '2026-12-09T05:00:00.000Z', '2026-12-09T13:00:00.000Z'],
-  ['answered in beta 1.24', '', 'this part of the money of december', '2026-12-09T05:00:00.000Z', '2026-12-09T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'the options to store, to voucher', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'When something is sent back by the director', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'The tab shoul only be', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'This part is good for the to add', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'here i made p1 and p2 approved', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'This should be the place where Gloria', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'Here for each request present in the voucher', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'Each finalised payment voucher', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.25', '', 'When there has been a banck statement', '2026-12-11T09:00:00.000Z', '2026-12-11T13:00:00.000Z'],
-  ['answered in beta 1.29', '', 'This section should be put on the bank section', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.29', '', 'take out this, its a duplication', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.29', '', 'Instead of this which is a duplication', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.29', '', 'This page should go as from top to bottom', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.29', '', 'It should be Back with you for revision', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.29', '', 'In the overview there should be an indication of the receipts', '2026-12-15T07:00:00.000Z', '2026-12-15T10:00:00.000Z'],
-  ['answered in beta 1.31', '', 'This overviez is not sexu', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'There should be a tab with the receipts', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'the viw is very small', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'why is the view of the vouchers so small', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'I really like this progression bar', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'There should be the initials of the person', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'make it easy for the person reviweing', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'This i very uggly', '2026-12-15T11:00:00.000Z', '2026-12-15T13:00:00.000Z'],
-  ['answered in beta 1.31', '', 'dobbiamo aggiungere', '2026-12-09T18:00:00.000Z', '2026-12-09T19:30:00.000Z'],
-  ['answered in beta 1.31', '', 'a forse anche', '2026-12-09T18:00:00.000Z', '2026-12-09T19:30:00.000Z'],
-  ['answered in beta 1.32', '', 'take a way the tab', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'In the overview part of the approval profile', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'Change the brown colour', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'take away the tab from the bank to stefano', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'When i click on the name', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'recipts should be for elisa', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'the receipts, should be available', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'When you print a requisition', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'The receipts tab should be a repostoiry', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'The receipt option should only be available', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  ['answered in beta 1.32', '', 'you have the process wrong', '2026-12-16T07:00:00.000Z', '2026-12-16T09:00:00.000Z'],
-  /* beta 1.34: the 23 comments of the test of the roles, 17/12 10:50 to 12:01 in Lusaka */
-  ['answered in beta 1.34', '', '', '2026-12-17T08:45:00.000Z', '2026-12-17T10:05:00.000Z'],
-  /* beta 1.36: the three comments of Chiwele, 17/12 15:02 and 18/12 09:54 and 10:02 in Lusaka */
-  ['answered in beta 1.36', '', 'the information here should be feeding', '2026-12-17T12:00:00.000Z', ''],
-  ['answered in beta 1.36', '', 'There are duplications', '2026-12-17T12:00:00.000Z', ''],
-  ['answered in beta 1.36', '', 'Here it should recurrence', '2026-12-17T12:00:00.000Z', ''],
-  /* beta 1.37: Elisabeth and Chiwele, 18/12 10:48 to 11:03 in Lusaka */
-  ['answered in beta 1.37', '', 'remove the options to add to drafts', '2026-12-18T08:00:00.000Z', ''],
-  ['answered in beta 1.37', '', 'I would like a sub banner in the payment vouchers', '2026-12-18T08:00:00.000Z', ''],
-  ['answered in beta 1.37', '', 'I want a sub banner with other options for from the bank', '2026-12-18T08:00:00.000Z', ''],
-  ['answered in beta 1.37', '', 'Here also put the filter to see the budgets', '2026-12-18T08:00:00.000Z', ''],
-  /* solved in 1.42 and 1.45, left open because they were not written here; then the 8 of 22/12. Every version writes here what it answers */
-  ['answered in beta 1.42', '', 'Why is there always this bug', '2026-12-18T07:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'if there are no requests this is', '2026-12-18T07:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'The message should be the reviwer', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'there should be a dropdown menu of which department', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'in the case of the commercial parts, they should also fill', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'in the social part Chiwele should also be able', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'The second account chiwele added', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.42', '', 'From which account should this be taken', '2026-12-21T05:00:00.000Z', '2026-12-21T09:00:00.000Z'],
-  ['answered in beta 1.45', '', 'Can you these buttons smaller', '2026-12-21T11:00:00.000Z', '2026-12-21T15:30:00.000Z'],
-  ['answered in beta 1.45', '', 'Instead of word replace by Search', '2026-12-21T11:00:00.000Z', '2026-12-21T15:30:00.000Z'],
-  ['answered in beta 1.45', '', 'Supplier should be at the top', '2026-12-21T11:00:00.000Z', '2026-12-21T15:30:00.000Z'],
-  ['answered in beta 1.45', '', 'Plan fixed amounts should be in the monthly plan', '2026-12-21T11:00:00.000Z', '2026-12-21T15:30:00.000Z'],
-  ['answered in beta 1.45', '', 'I like the status money taken out', '2026-12-21T11:00:00.000Z', '2026-12-21T15:30:00.000Z'],
-  ['answered in beta 1.46', '', 'This should be cash or transfer', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'should be able to put commas and dot', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'If it\'s a commercial request', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'Can you make the visualisation of the pictures easier', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'Chiwele put the proof of payments', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'Here add \'item\' as a unit choice', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'here it should be automatically \'myself\'', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46', '', 'I don\'t like that these sub categories', '2026-12-22T11:00:00.000Z', '2026-12-22T14:00:00.000Z'],
-  ['answered in beta 1.46.1', '', 'When I click on the review with the director', '2026-12-22T14:00:00.000Z', '2026-12-22T22:00:00.000Z'],
-  ['answered in beta 1.47', '', 'There is a lag in the requests appearing', '2026-12-23T13:00:00.000Z', '2026-12-24T06:00:00.000Z'],
-  ['answered in beta 1.47', '', 'I should be able to edit this message', '2026-12-23T13:00:00.000Z', '2026-12-24T06:00:00.000Z'],
-  ['answered in beta 1.47', '', 'This requisition has to be revised because', '2026-12-23T13:00:00.000Z', '2026-12-24T06:00:00.000Z'],
-  ['answered in beta 1.47', '', 'Add \'item\' as a category to unit', '2026-12-23T13:00:00.000Z', '2026-12-24T06:00:00.000Z'],
-  ['answered in beta 1.49', '', 'With should know which reviewer', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'I mean mulenga', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'We need to jnow also when', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'things are slow to appear', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'Here it should show the same', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'multiple receipts for the same voucher', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'The print all together', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'I want the proof of payment to count', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.49', '', 'Elisabeth does not interfere', '2026-12-24T06:30:00.000Z', '2026-12-24T08:00:00.000Z'],
-  ['answered in beta 1.50', '', 'Here, chiwele is not able to see', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.50', '', 'Take away the tag this week', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.50', '', 'This should only one big table', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.50', '', 'Why here i can\'t add an account', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.50', '', 'Make this table bigger', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.50', '', 'Accross the app it should be', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.51', '', 'I feel this table is adublication', '2026-12-24T08:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.52', '', 'I want a tab where i can physically tic', '2026-12-24T06:30:00.000Z', '2026-12-24T09:37:00.000Z'],
-  ['answered in beta 1.53', '', 'This tqble is very hard to read', '2026-12-28T05:00:00.000Z', '2026-12-28T08:00:00.000Z'],
-  ['answered in beta 1.55', '', 'The should be 4 boxes for each line', '2026-12-28T05:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.55', '', 'not important to see the non approved ones', '2026-12-28T05:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.55', '', 'decided this week should only relate', '2026-12-28T05:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.55', '', 'Here is want it to be written salaries', '2026-12-28T05:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.55.1', '', 'If is not in the budget doesn', '2026-12-28T08:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.58', '', 'Here it says short of 88 thousands', '2026-12-28T08:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.58', '', 'the directors should not see this of choosing', '2026-12-28T08:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.58', '', 'Ok for this Mulenga reviewed it', '2026-12-28T08:00:00.000Z', '2026-12-28T09:00:00.000Z'],
-  ['answered in beta 1.58', '', 'The title doesn', '2026-12-28T09:00:00.000Z', '2026-12-28T10:00:00.000Z'],
-  ['answered in beta 1.58', '', 'Same error as cyp edu sometimes', '2026-12-28T09:00:00.000Z', '2026-12-28T10:00:00.000Z'],
-  ['answered in beta 1.58', '', 'Please be more clear if this is a reimbursement', '2026-12-28T09:00:00.000Z', '2026-12-28T10:00:00.000Z'],
-  ['answered in beta 1.58', '', 'What', '2026-12-28T10:30:00.000Z', '2026-12-28T10:50:00.000Z'],
-  ['answered in beta 1.58', '', 'nn chiaro, voglio', '2026-12-28T11:50:00.000Z', '2026-12-28T12:05:00.000Z'],
-  ['answered in beta 1.58', '', 'non capisco. metti un convertitore', '2026-12-28T11:50:00.000Z', '2026-12-28T12:05:00.000Z'],
-  ['answered in beta 1.58', '', 'Can you make this page easier to navigate', '2026-12-28T12:00:00.000Z', '2026-12-28T12:15:00.000Z'],
-  ['answered in beta 1.58', '', 'A problem i noticed is that', '2026-12-28T12:05:00.000Z', '2026-12-28T12:20:00.000Z'],
-  ['answered in beta 1.58', '', "I don't like in the app overall", '2026-12-28T12:15:00.000Z', '2026-12-28T12:30:00.000Z']
+  ['answered in beta 1.69', '', '', '2026-12-28T13:05:59.000Z', '2026-12-28T13:06:00.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-29T17:41:38.000Z', '2026-12-29T17:41:39.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-29T17:50:52.000Z', '2026-12-29T17:50:53.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T07:31:42.000Z', '2026-12-30T07:31:43.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T07:32:21.000Z', '2026-12-30T07:32:22.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T07:36:11.000Z', '2026-12-30T07:36:12.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T11:23:31.000Z', '2026-12-30T11:23:32.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T12:08:06.000Z', '2026-12-30T12:08:07.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T12:09:14.000Z', '2026-12-30T12:09:15.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-30T12:11:34.000Z', '2026-12-30T12:11:35.000Z'],
+  ['answered in beta 1.69', '', '', '2026-12-31T06:30:11.000Z', '2026-12-31T06:30:12.000Z']
 ];
 function finAnswer(db, nowIso) {
   var out = [], cs = db.comments || [], i, j;
@@ -922,8 +764,10 @@ function finWhyLine(x, it) {
   if (it.line === 'none' && finCause(x.cause)) it.cause = finCause(x.cause);
   if (String(it.line).indexOf('new:') === 0 && finLineAmt(x.newTotal)) it.newTotal = finLineAmt(x.newTotal);
 }
+/* beta 1.69 (Mauro, 31/12): no limit of 12 items any more. 100 only stops a broken form */
+var FIN_ITEMS = 100;
 function finItems(list, rich, open) {
-  if (!list || !list.length || list.length > (rich ? 12 : 80)) return null;
+  if (!list || !list.length || list.length > (rich ? FIN_ITEMS : 80)) return null;
   var out = [], sum = 0;
   for (var i = 0; i < list.length; i++) {
     var x = list[i], a = Number(x.amount), it;
@@ -955,7 +799,7 @@ function finPeople(x) { if (x === '' || x == null) return 0; var p = Math.round(
 function finUrgent(r, u) { r.emergency = r.nature === 'Emergency'; r.reason = r.emergency ? finText('Marked by ' + u.name, 60) : ''; if (!r.emergency) r.why = ''; }
 /* the items of a draft: a quantity or a cost may still be missing (0) */
 function finDraftItems(list) {
-  if (!Array.isArray(list) || !list.length || list.length > 12) return null;
+  if (!Array.isArray(list) || !list.length || list.length > FIN_ITEMS) return null;
   var out = [], sum = 0;
   for (var i = 0; i < list.length; i++) {
     var x = list[i] || {}, q = Math.round(Number(x.qty || 0) * 100) / 100, p = Math.round(Number(x.price || 0) * 100) / 100, it;
@@ -1003,15 +847,33 @@ function finCanDrop(u, r) { return !!u && !!r && r.status === 'Approved' && !(fi
 function finDropTold(u, r) { return !!u && !!r.dropped && r.dropped.byId !== u.id && (r.dropped.seen || []).indexOf(u.id) < 0 && ((u.role === 'director' && !r.dropped.rev) || r.by === u.id || r.behalfId === u.id); }
 /* beta 1.67 (Mauro, 30/12): a request sent with the name of another person. The education reviewers (Clement, Vadya) send it back to the right
    person, or cancel it, while it is in their review or after they sent it back. Never their own request */
-function finCanTurn(u, r) { return finIsRev(u) && finIsEduRev(u) && !!r && !r.draft && !!r.items && r.stage === 'E' && r.by !== u.id && ((r.status === 'Review' && finCanRev(u, r)) || (r.status === 'To revise' && r.noteBy === 'review')); }
+/* beta 1.69 (Mauro, 31/12): also after they sent it on, until the Director approves it */
+function finEduReq(u, r) { return finIsRev(u) && finIsEduRev(u) && !!r && !r.draft && !!r.items && (r.stage === 'E' || !!r.rev1) && r.by !== u.id; }
+function finCanTurn(u, r) { return finEduReq(u, r) && (['Review', 'Waiting', 'Next week'].indexOf(r.status) >= 0 || (r.status === 'To revise' && r.noteBy !== 'self')); }
 /* ... or delete it (Mauro, 30/12 19:32): in the same cases, and when it is cancelled already in their part. It leaves every page of every person;
    the row stays in the database as cancelled, with "erased" (who, when), and in the log */
-function finCanErase(u, r) { return finCanTurn(u, r) || (finIsRev(u) && finIsEduRev(u) && !!r && !r.draft && !r.erased && !!r.items && r.stage === 'E' && r.by !== u.id && r.status === 'Cancelled'); }
+function finCanErase(u, r) { return finCanTurn(u, r) || (finEduReq(u, r) && !r.erased && r.status === 'Cancelled'); }
 /* who can get it: everybody who makes requests, first who asks for that department */
 function finTurnTo(users, u, r) {
   var l = (users || []).filter(function (x) { return x.active !== false && !x.deleted && x.role !== 'director' && x.id !== u.id && x.id !== r.by; }), k = function (x) { return finHasSection(x, r.section) ? 0 : 1; };
   return l.sort(function (a, b) { return k(a) - k(b) || String(a.name).localeCompare(String(b.name)); });
 }
+/* two requests that a reviewer has seen together and confirmed as two different ones */
+function finNotDup(a, b) { var h = function (x, y) { return (x.notDup || []).filter(function (z) { return z.id === y.id; })[0]; }; return h(a, b) || h(b, a) || null; }
+/* beta 1.69 (Ana, 30/12): where a reimbursement by transfer is paid. The person writes it once: it stays on the person and comes back by itself */
+function finPayTo(x) {
+  if (!x || typeof x !== 'object') return null;
+  var o = { way: x.way === 'mobile' ? 'mobile' : 'bank', name: finText(x.name, 80), no: finText(x.no, 40) }; if (!o.name || !o.no) return null;
+  if (o.way === 'bank') { o.bank = finText(x.bank, 60); o.branch = finText(x.branch, 60); if (!o.bank) return null; } else o.bank = finText(x.bank, 60);
+  return o;
+}
+function finPayToSet(db, u, r, d, bump) {
+  if (!r.reimb || r.pay !== 'bank') { delete r.payTo; return; }
+  var p = finPayTo(d.payTo); if (!p) return; r.payTo = p;
+  var w = finFind(db.users, r.behalfId || r.by); if (w && JSON.stringify(w.payTo || null) !== JSON.stringify(p)) { w.payTo = p; bump(w); }
+}
+/* who asked, who pays and the Directors. Nobody else gets the account of a person */
+function finPayToSee(u, r) { return r.by === u.id || r.behalfId === u.id || finPays(u) || u.role === 'director' || u.role === 'vouchers' || !!u.transfers; }
 function finPlanned(x) { return ['yes', 'no', 'unsure'].indexOf(String(x)) >= 0 ? String(x) : ''; }
 function finText(x, max) { return String(x == null ? '' : x).replace(/\s+/g, ' ').trim().slice(0, max || 200); }
 
@@ -1084,8 +946,7 @@ function finApply(db, u, op, nowIso, store, info) {
     if (now) { var av0 = finAvail(db, String(d.section), today.slice(0, 7)); if (av0 !== null && Math.round(amount * 100) / 100 > av0 + 0.005) return fail('money'); }
     var toU = null;
     if (toRev && d.to) { toU = finFind(db.users, String(d.to)); if (!toU || !finRevChoices(db.users, u, String(d.section)).some(function (x) { return x.id === toU.id; })) return fail('to'); }
-    db.seq++;
-    r = { id: String(d.id), no: 'R' + ('000' + db.seq).slice(-4), section: String(d.section), what: what, amount: Math.round(amount * 100) / 100,
+    r = { id: String(d.id), no: finNextNo(db, created), section: String(d.section), what: what, amount: Math.round(amount * 100) / 100,
       line: String(d.line || ''), lineName: finText(d.lineName, 120), prio: d.prio || '', needed: d.needed, pay: d.pay === 'cash' ? 'cash' : 'bank',
       salary: d.salary ? today.slice(0, 7) : '', created: created, received: nowIso, notice: notice, emergency: emergency, reason: emergency ? finText(d.reason, 60) : '', why: emergency ? finText(d.why, 200) : '', purpose: finText(d.purpose, 300), planned: finPlanned(d.planned), ends: finIsDate(d.ends) ? d.ends : '', banana: '', supplier: finText(d.supplier, 80), friday: d.pay !== 'cash' && !!d.friday, cur: '', curAmount: 0, rate: 0, rateBy: '',
       by: u.id, byName: u.name, byRole: u.role, status: toRev ? 'Review' : 'Waiting', selfRev: !toRev && finReviewOn(s) && (finFinal(u, d.section) || (!!bundle && !month && finStraight(db.users, u, String(d.section), kd, s))) && !planKey, decidedBy: '', decidedAt: '', note: '', week: '', paidBy: '', paidAt: '',
@@ -1100,6 +961,7 @@ function finApply(db, u, op, nowIso, store, info) {
     /* a reviewer asks on behalf of a section head (Mulenga, 25/11): the head sees it as his; the review follows who typed it */
     if (d.behalf && u.role !== 'head') { var bh = finFind(db.users, String(d.behalf)); if (bh && bh.role === 'head' && bh.active !== false) { r.behalf = bh.name; r.behalfId = bh.id; } }
     if (!r.items) finWhyLine(d, r);
+    finPayToSet(db, u, r, d, bump);
     db.requests.push(r); var nl1 = month ? [] : finNewLines(s, u, r, nowIso);
     touched(r, now ? 'Emergency approved by the Director' : toRev ? 'New request, to review' : 'New request', what + ' K' + r.amount + (emergency ? ' EMERGENCY' : ''));
     if (nl1.length) { bump(s); touched(r, 'New budget line', nl1.join(', ') + ', added by ' + u.name + ' in the request'); }
@@ -1130,7 +992,7 @@ function finApply(db, u, op, nowIso, store, info) {
     r.needed = finIsDate(d.needed) ? d.needed : ''; r.ends = finIsDate(d.ends) ? d.ends : ''; r.pay = d.pay === 'cash' ? 'cash' : 'bank'; r.supplier = finText(d.supplier, 80); r.purpose = finText(d.purpose, 300); r.planned = finPlanned(d.planned); r.prio = ['P1', 'P2', 'P3'].indexOf(d.prio) >= 0 ? d.prio : ''; r.friday = r.pay === 'bank' && !!d.friday; r.salary = d.salary ? today.slice(0, 7) : '';
     if (d.cur) { r.cur = d.cur; r.rate = Math.round(Number(d.rate) * 10000) / 10000; r.curAmount = Math.round(r.amount / r.rate * 100) / 100; } else { r.cur = ''; r.rate = 0; r.curAmount = 0; }
     finAcctsIn(u, r, d.items);
-    putDocs(r, 'quotation-' + r.id); if (d.reimb) r.reimb = true; else if (d.reimb !== undefined) delete r.reimb;
+    putDocs(r, 'quotation-' + r.id); if (d.reimb) r.reimb = true; else if (d.reimb !== undefined) delete r.reimb; finPayToSet(db, u, r, d, bump);
     touched(r, 'Draft saved', '', r.trail && r.trail.length > 0 && r.trail[r.trail.length - 1].what === 'Draft saved');
     return { ok: true };
   }
@@ -1315,7 +1177,11 @@ function finApply(db, u, op, nowIso, store, info) {
       if (!others) return fail('last_admin');
     }
     var was0 = { rev: finIsRev(x), parts: finRevParts(x).join() };
-    x.name = nm; x.title = finText(d.title, 40); x.role = d.role; x.sections = (d.sections || []).map(String); x.reviews = (d.reviews || []).map(String).filter(function (p) { return p === 'S' || p === 'C' || p === 'E'; }); if (x.role === 'accountant' && !x.reviews.length && (d.reviews || []).indexOf('R') >= 0) x.reviews = ['R']; if (d.acctSee !== undefined) x.acctSee = !!d.acctSee; x.depDir = x.role === 'accountant' && Array.isArray(d.depDir) ? d.depDir.map(String).filter(function (k) { return finPart(k) === 'C'; }) : []; x.admin = !!d.admin; x.bankGo = !!d.bankGo; x.stmt = !!d.stmt; x.transfers = !!d.transfers; x.revBy = x.role === 'head' && ['S', 'C', 'E'].indexOf(d.revBy) >= 0 ? d.revBy : ''; x.active = d.active !== false && !d.deleted; if (d.deleted) x.deleted = true; else delete x.deleted;
+    var nm0 = x.name; if (nm0 && nm0 !== nm && !d.deleted && !db.users.some(function (y) { return y !== x && y.name === nm0; })) {
+      x.name = nm; finRename(db, function (y) { return finNameEach(y, function (p) { return p === nm0 ? nm : p; }); }, function (q, k) { bump(q); if (info && k === 'requests') info.requests.push(q); if (info && k === 'comments' && info.comments) info.comments.push(q); });
+      audit('Name changed', nm0 + ' to ' + nm + ', also in the requests');
+    }
+    x.name = nm; x.title = finText(d.title, 40); x.role = d.role; x.sections = (d.sections || []).map(String); x.reviews = (d.reviews || []).map(String).filter(function (p) { return p === 'S' || p === 'C' || p === 'E'; }); if (x.role === 'accountant' && !x.reviews.length && (d.reviews || []).indexOf('R') >= 0) x.reviews = ['R']; if (d.acctSee !== undefined) x.acctSee = !!d.acctSee; x.depDir = x.role === 'accountant' && Array.isArray(d.depDir) ? d.depDir.map(String).filter(function (k) { return finPart(k) === 'C'; }) : []; x.admin = !!d.admin; if (d.mates !== undefined) x.mates = !!d.mates; x.bankGo = !!d.bankGo; x.stmt = !!d.stmt; x.transfers = !!d.transfers; x.revBy = x.role === 'head' && ['S', 'C', 'E'].indexOf(d.revBy) >= 0 ? d.revBy : ''; x.active = d.active !== false && !d.deleted; if (d.deleted) x.deleted = true; else delete x.deleted;
     if (d.salt && d.cred) { x.salt = String(d.salt); x.cred = String(d.cred); x.fails = 0; x.lockUntil = ''; }
     if (d.email !== undefined) x.email = (finMails(d.email) || []).join(', ');
     /* the departments sent straight to a reviewer: one reviewer for each department, so a department ticked here leaves the others */
@@ -1581,7 +1447,7 @@ function finApply(db, u, op, nowIso, store, info) {
   if (t === 'req_wipe') {
     if (!u.admin) return fail('role');
     if (d.confirm !== 'DELETE') return fail('fields');
-    var gone = db.requests; db.requests = []; db.seq = 0;
+    var gone = db.requests; db.requests = []; db.seq = 0; db.codes = {};
     /* beta 1.30, start clean (Mauro, 15/12): the vouchers and the money written while testing go too; people, PINs, rules, plan, budgets and comments stay */
     if (d.all) {
       gone = { requests: gone, vouchers: db.vouchers || [], settings: {} };
@@ -1894,7 +1760,7 @@ function finApply(db, u, op, nowIso, store, info) {
     var tn = finText(d.note, 200); if (!tn) return fail('note');
     var tf = r.byName; r.was = (r.was || []).filter(function (y) { return y !== tu.id && y !== r.by; }).concat([r.by]); r.turned = { from: tf, by: u.name, at: nowIso };
     r.by = tu.id; r.byName = tu.name; r.byRole = tu.role; delete r.behalf; delete r.behalfId;
-    r.status = 'To revise'; r.note = tn; r.noteBy = 'review'; r.decidedBy = u.name; r.decidedAt = nowIso; delete r.revLater;
+    r.status = 'To revise'; r.note = tn; r.noteBy = 'review'; r.decidedBy = u.name; r.decidedAt = nowIso; r.week = ''; delete r.revLater;
     touched(r, 'Sent back to a different person', tf + ' to ' + tu.name + ': ' + tn);
     return { ok: true };
   }
@@ -1918,6 +1784,17 @@ function finApply(db, u, op, nowIso, store, info) {
     r.dropped.seen = (r.dropped.seen || []).concat([u.id]); bump(r);
     return { ok: true };
   }
+  /* beta 1.69 (Mauro, 31/12): a reviewer says that a request flagged as a double is not one; d.off puts the flag back */
+  if (t === 'dup_ok') {
+    if (!(finIsRev(u) || u.role === 'director' || u.admin)) return fail('role');
+    var dw = finArr(d.with).map(String).filter(function (y) { return y !== r.id && !!finFind(db.requests, y); }); if (!dw.length) return fail('id');
+    var dl0 = (r.notDup || []).filter(function (y) { return dw.indexOf(y.id) < 0; });
+    dw.forEach(function (y) { var o = finFind(db.requests, y); if (o.notDup && o.notDup.some(function (z) { return z.id === r.id; })) { o.notDup = o.notDup.filter(function (z) { return z.id !== r.id; }); if (!o.notDup.length) delete o.notDup; if (d.off) bump(o); } });
+    if (!d.off) dw.forEach(function (y) { dl0.push({ id: y, by: u.name, at: nowIso }); });
+    if (dl0.length) r.notDup = dl0; else delete r.notDup;
+    touched(r, d.off ? 'Marked again as a possible duplicate' : 'Not a duplicate', dw.map(function (y) { return finFind(db.requests, y).no || ''; }).filter(Boolean).join(', '));
+    return { ok: true };
+  }
   if (r.draft && ['req_edit', 'req_split', 'req_cancel', 'quote_add'].indexOf(t) < 0) return fail('status');
   /* beta 1.47 (Ana and Mauro, 23/12): items of a request go to a request of their own, with their department and their way to pay.
      Who asked does it on a request to change: the new one is a draft, sent when it is ready. The reviewer does it in the review: the
@@ -1927,7 +1804,7 @@ function finApply(db, u, op, nowIso, store, info) {
     var ow = r.status === 'To revise'; if (r.month || (!(ow && d.keep) && (!r.items || r.rev1))) return fail('split');
     var sec3 = String(d.section || r.section), keepI, moveI, k3i;
     if (!/^[A-Z]{3}$/.test(sec3)) return fail('section');
-    if (ow) { if (r.by !== u.id && r.behalfId !== u.id && !finCanAskFor(u, r.section)) return fail('role'); if (!finAsks(u, sec3)) return fail('section'); }
+    if (ow) { if (!finOwns(u, r)) return fail('role'); if (!finAsks(u, sec3)) return fail('section'); }
     else if (r.status !== 'Review') return fail('status');
     else if (!finCanRev(u, r)) return fail('role');
     if (ow && d.keep) { var kb = finDraftItems(d.keep), mb = finDraftItems(d.move); if (!kb || !mb) return fail('split'); keepI = kb.items; moveI = mb.items; finAcctsIn(u, { section: r.section, salary: r.salary, items: keepI }, d.keep); finAcctsIn(u, { section: r.section, salary: r.salary, items: moveI }, d.move); }
@@ -1949,7 +1826,7 @@ function finApply(db, u, op, nowIso, store, info) {
     var was3 = r.no || 'a draft', nm = nq.what + ' K' + nq.amount;
     if (ow) { nq.no = ''; nq.status = 'To revise'; nq.draft = r.draft === 'new' ? 'new' : 'split'; nq.note = ''; nq.noteBy = 'draft'; }
     else {
-      db.seq++; nq.no = 'R' + ('000' + db.seq).slice(-4); nq.note = ''; nq.noteBy = '';
+      nq.no = finNextNo(db, nq.created); nq.note = ''; nq.noteBy = '';
       var asker = finFind(db.users, r.by) || { id: r.by, reviews: [], revBy: '' }, st3 = finRoute(db.users, asker, sec3, finKind(nq), s);
       if (sec3 === r.section) { if (r.stage) nq.stage = r.stage; if (r.to) nq.to = r.to; if (r.tos) nq.tos = r.tos.slice(); }
       else if (st3 === 'E' && !finIsEduRev(u)) nq.stage = 'E';
@@ -2100,7 +1977,7 @@ function finApply(db, u, op, nowIso, store, info) {
     var cd = r.rvDraft || {};
     if (d.back) {
       if (!finText(d.note)) return fail('note');
-      r.stage = 'E'; delete r.tos; if (r.rev1.byId) r.to = r.rev1.byId; else delete r.to; r.note = finText(d.note, 200); r.noteBy = 'check'; r.checkBackBy = u.name;
+      r.stage = 'E'; delete r.tos; delete r.to; r.note = finText(d.note, 200); r.noteBy = 'check'; r.checkBackBy = u.name;
       r.rvDraft = { lines: cd.lines || r.items.map(function (it) { return it.line || ''; }), prio: r.prio || '', nature: r.rev1.nature || '', recommend: r.rev1.recommend || '', just: r.rev1.just || '', note: r.rev1.note || '', items: cd.items || null, by: r.rev1.by, at: r.rev1.at };
       touched(r, 'Sent back to the education review', r.note);
       return { ok: true };
@@ -2239,7 +2116,7 @@ function finApply(db, u, op, nowIso, store, info) {
   }
   /* the section changes a request the Director sent back, and it goes to the Director again */
   if (t === 'req_edit') {
-    if (r.by !== u.id && !finCanAskFor(u, r.section)) return fail('role');
+    if (!finOwns(u, r)) return fail('role');
     if (r.status !== 'To revise') return fail('status');
     /* beta 1.42 (Elena, 21/12): the department can be chosen again; the request is reviewed again on its new road */
     var sec2 = d.section != null && String(d.section) !== r.section && !r.month ? String(d.section) : '';
@@ -2272,8 +2149,9 @@ function finApply(db, u, op, nowIso, store, info) {
     if (d.ends != null) r.ends = finIsDate(d.ends) ? d.ends : '';       /* the ending date of the paper form (Mauro, 2/12) */
     if (d.planned != null) r.planned = finPlanned(d.planned);
     putDocs(r, 'quotation-' + r.id + '-' + ((r.revised || 0) + 1)); if (d.reimb) r.reimb = true; else if (d.reimb !== undefined) delete r.reimb;
+    finPayToSet(db, u, r, d, bump);
     if (sec2) { touched(r, 'Department changed', r.section + ' to ' + sec2); r.section = sec2; if (finReviewOn(s) && !finStraight(db.users, u, sec2, kd2, s)) toRev2 = true; }
-    if (dr2) { delete r.draft; if (d.salary !== undefined) r.salary = d.salary ? today.slice(0, 7) : ''; if (dr2 === 'new') { r.created = today; r.notice = finWorkDays(today, d.needed); } r.received = nowIso; if (!r.no) { db.seq++; r.no = 'R' + ('000' + db.seq).slice(-4); } }
+    if (dr2) { delete r.draft; if (d.salary !== undefined) r.salary = d.salary ? today.slice(0, 7) : ''; if (dr2 === 'new') { r.created = today; r.notice = finWorkDays(today, d.needed); } r.received = nowIso; if (!r.no) r.no = finNextNo(db, r.created); }
     r.status = toRev2 ? 'Review' : 'Waiting'; if (!dr2) { r.revised = (r.revised || 0) + 1; r.revisedAt = nowIso; } r.askedNote = r.note; r.askedBy = r.noteBy === 'review' ? r.decidedBy : ''; r.decidedBy = ''; r.decidedAt = ''; r.week = '';
     /* it waited for a reviewer before; now nobody has to review it */
     if (!toRev2 && !r.revBy && !r.month && r.by === u.id && (r.stage || finNamed(r).length) && finStraight(db.users, u, r.section, kd2, s)) { delete r.stage; delete r.to; delete r.tos; r.selfRev = finReviewOn(s); }
@@ -2290,7 +2168,7 @@ function finApply(db, u, op, nowIso, store, info) {
   }
   /* beta 1.40 (Gigi Bonta test, 20/12): who asked takes the request back to change it, until the Director decides; the change shows in the steps */
   if (t === 'req_take') {
-    if (r.by !== u.id && r.behalfId !== u.id && !finCanAskFor(u, r.section)) return fail('role');
+    if (!finOwns(u, r)) return fail('role');
     if (['Review', 'Waiting', 'Next week'].indexOf(r.status) < 0) return fail('status');
     r.status = 'To revise'; r.note = 'Taken back by ' + u.name + ' to change it'; r.noteBy = 'self'; r.decidedBy = ''; r.decidedAt = ''; r.week = '';
     touched(r, 'Taken back to change', '');
@@ -2611,7 +2489,7 @@ function finHandle(req, store) {
     if (u.fails || u.lockUntil) { u.fails = 0; u.lockUntil = ''; dirty = true; }
   }
 
-  if (a === 'login') { if (dirty) store.save(db, { requests: [], audit: [] }); return { ok: true, me: finPublicUser(u), now: now }; }
+  if (a === 'login') { if (dirty) store.save(db, { requests: [], audit: [] }); return { ok: true, me: finMe(u), now: now }; }
   if (a === 'file_get') {
     var owner = null;
     for (i = 0; i < db.requests.length; i++) if (finQuotes(db.requests[i]).indexOf(req.id) >= 0 || db.requests[i].receiptFile === req.id || db.requests[i].docFile === req.id || db.requests[i].rcptFile === req.id) owner = db.requests[i];
@@ -2641,6 +2519,19 @@ function finHandle(req, store) {
     for (i = 0; i < db.requests.length; i++) { db.requests[i].rev = db.rev; info.requests.push(db.requests[i]); }
     info.audit.push({ time: now, user: 'CYP FIN', action: 'Rules changed', no: '', detail: 'Codes: Agriculture (farm) FRM to AGR, Skills Agriculture AGR to SKA' });
   }
+  /* once: the names of before the family names, and Vadya with an i; who is of School, Family or Sports sees the requests of the others */
+  if (!db.settings.namesV2) {
+    if (store.keep) store.keep('cyp-fin-before-names.json', JSON.stringify(db));
+    db.users.forEach(function (x) { var n = x.name.replace(/\bVadya\b/g, 'Vadia'); if (n !== x.name) { x.name = n; db.rev++; x.rev = db.rev; } });
+    db.settings.namesV2 = now;
+    finRename(db, function (y) { return finFullName(db.users, y); }, function (q, k) { db.rev++; q.rev = db.rev; if (k === 'requests') info.requests.push(q); if (k === 'comments') info.comments.push(q); });
+    db.rev++; db.settings.rev = db.rev; dirty = true;
+    info.audit.push({ time: now, user: 'CYP FIN', action: 'Names corrected', no: '', detail: 'Full names in the requests of before, Vadya to Vadia' });
+  }
+  if (!db.settings.matesV1) {
+    db.users.forEach(function (x) { if (x.role === 'head' && !x.deleted && (/school|family|sport/i.test(x.title || '') || (x.sections || []).some(function (c) { return FIN_MATE_SECS.indexOf(c) >= 0; }))) { x.mates = true; db.rev++; x.rev = db.rev; } });
+    db.settings.matesV1 = now; dirty = true;
+  }
   var ans = finAnswer(db, now);
   for (i = 0; i < ans.length; i++) {
     db.rev++; ans[i].rev = db.rev; info.comments.push(ans[i]); dirty = true;
@@ -2668,11 +2559,11 @@ function finHandle(req, store) {
   }
   if (dirty) store.save(db, info);
 
-  var since = Number(req.since) || 0, full = since === 0 || (u.rev || 0) > since || (db.settings.wipeRev || 0) > since, out = { ok: true, results: results, rev: db.rev, full: full, now: now, me: finPublicUser(u) };
+  var since = Number(req.since) || 0, full = since === 0 || (u.rev || 0) > since || (db.settings.wipeRev || 0) > since, out = { ok: true, results: results, rev: db.rev, full: full, now: now, me: finMe(u) };
   if (full) since = 0;
-  out.users = []; out.requests = []; out.deadlines = []; out.comments = []; out.vouchers = [];
+  out.users = []; out.requests = []; out.deadlines = []; out.comments = []; out.vouchers = []; out.shared = [];
   for (i = 0; i < db.users.length; i++) if ((db.users[i].rev || 0) > since) out.users.push(finPublicUser(db.users[i]));
-  for (i = 0; i < db.requests.length; i++) if (db.requests[i].rev > since && finSeesRequest(u, db.requests[i])) out.requests.push(finForUser(u, db.requests[i]));
+  for (i = 0; i < db.requests.length; i++) if (db.requests[i].rev > since) { if (finSeesRequest(u, db.requests[i])) out.requests.push(finForUser(u, db.requests[i])); else if (finShares(u, db.requests[i])) out.shared.push(finShareRow(db.requests[i])); }
   for (i = 0; i < db.deadlines.length; i++) if (db.deadlines[i].rev > since && (finSeesAll(u) || finHasSection(u, db.deadlines[i].section))) out.deadlines.push(db.deadlines[i]);
   if (u.admin && !real) { out.emails = {}; for (i = 0; i < db.users.length; i++) if (db.users[i].email) out.emails[db.users[i].id] = db.users[i].email; }
   if (finSeesAll(u)) for (i = 0; i < db.vouchers.length; i++) if ((db.vouchers[i].rev || 0) > since) out.vouchers.push(db.vouchers[i]);
