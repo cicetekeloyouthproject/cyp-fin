@@ -722,7 +722,11 @@ var FIN_ANSWERED = [
   ['answered in beta 1.69', '', '', '2026-12-30T12:08:06.000Z', '2026-12-30T12:08:07.000Z'],
   ['answered in beta 1.69', '', '', '2026-12-30T12:09:14.000Z', '2026-12-30T12:09:15.000Z'],
   ['answered in beta 1.69', '', '', '2026-12-30T12:11:34.000Z', '2026-12-30T12:11:35.000Z'],
-  ['answered in beta 1.69', '', '', '2026-12-31T06:30:11.000Z', '2026-12-31T06:30:12.000Z']
+  ['answered in beta 1.69', '', '', '2026-12-31T06:30:11.000Z', '2026-12-31T06:30:12.000Z'],
+  ['answered in beta 1.71', '', '', '2026-12-31T07:10:00.000Z', '2026-12-31T07:11:00.000Z'],
+  ['answered in beta 1.71', '', '', '2026-12-31T07:32:00.000Z', '2026-12-31T07:33:00.000Z'],
+  ['answered in beta 1.71', '', '', '2026-12-31T09:21:00.000Z', '2026-12-31T09:22:00.000Z'],
+  ['answered in beta 1.71', '', '', '2026-12-31T09:23:00.000Z', '2026-12-31T09:24:00.000Z']
 ];
 function finAnswer(db, nowIso) {
   var out = [], cs = db.comments || [], i, j;
@@ -1660,6 +1664,12 @@ function finApply(db, u, op, nowIso, store, info) {
     var wv = finFind(db.vouchers || [], d.id);
     if (!wv || wv.cancelled) return fail('id');
     if (wv.status === 'draft') return fail('status');
+    /* beta 1.71 (Mauro, 31/12): the slip taken off. A voucher paid only by transfer has no withdrawal, so it goes with its slip */
+    if (d.drop) {
+      if (wv.dossier) return fail('stored'); if (!wv.withdraw || !wv.withdraw.photo) return fail('id');
+      if (wv.lines.every(function (l) { var q = finFind(db.requests, l.id); return q && finByTransfer(db, q); })) delete wv.withdraw; else wv.withdraw.photo = '';
+      bump(wv); audit('Withdrawal slip removed', 'voucher nr ' + wv.no); return { ok: true };
+    }
     if (d.clear) { if (wv.dossier) return fail('status'); delete wv.withdraw; bump(wv); audit('Withdrawal taken back', 'voucher nr ' + wv.no); return { ok: true }; }
     var wa = d.amount === '' || d.amount == null ? finVCash(db, wv) : Math.round(Number(d.amount) * 100) / 100;
     if (!(wa > 0 && wa <= 100000000)) return fail('amount');
@@ -2238,8 +2248,9 @@ function finApply(db, u, op, nowIso, store, info) {
     if (!finProves(db, u) && !(kp && kp.id === u.id)) return fail('role');
     if (!pp || !(pp.amount > 0) || (pp.pay || r.pay) !== 'bank') return fail('id');
     if (finVParts(db, r.id).some(function (x) { return !!x.v.dossier && (!pp.v || pp.v === x.v.id); })) return fail('stored');
+    if (d.drop) { if (!pp.photo) return fail('id'); delete pp.photo; delete pp.phBy; delete pp.phAt; touched(r, 'Proof of payment removed', ''); return { ok: true }; }
     var pf = saveFile(d.photo, 'transfer-' + r.id + '-' + (Number(d.i) + 1)); if (!pf) return fail('photo');
-    touched(r, pp.photo ? 'Proof of payment changed' : 'Proof of payment added', ''); pp.photo = pf;
+    touched(r, pp.photo ? 'Proof of payment changed' : 'Proof of payment added', ''); pp.photo = pf; pp.phBy = u.name; pp.phAt = nowIso;
     return { ok: true };
   }
   /* takes back the last payment, or opens again a request that was closed */
@@ -2322,6 +2333,31 @@ function finApply(db, u, op, nowIso, store, info) {
       q.receipt = true; q.receiptBy = u.name; q.receiptAt = nowIso; q.receiptTick = true;
       finVParts(db, q.id).forEach(function (y) { y.v.lines.forEach(function (l) { if (l.id === q.id) l.receipt = true; }); bump(y.v); });
       touched(q, 'Receipt available', '');
+    });
+    return { ok: true };
+  }
+  /* beta 1.71 (Mauro, 31/12): a receipt changed (photo) or removed, on every request it is for. Without it, the items that no other photo covers lose their tick */
+  if (t === 'rcpt_fix') {
+    var fxv = finVLast(db, r), fxT = db.requests.filter(function (q) { return (q === r || (fxv && fxv.lines.some(function (l) { return l.id === q.id; }))) && (q.rcpts || []).some(function (y) { return y.file === d.file; }); });
+    if (r.rcptFile && !r.rcpts) { r.rcpts = [{ file: r.rcptFile, by: r.rcptBy || '', at: r.rcptAt || nowIso }]; if (r.rcptFile === d.file) fxT = [r]; }
+    if (!d.file || d.file === 'pending' || fxT.indexOf(r) < 0) return fail('id');
+    if (fxT.some(function (q) { return !finRcptOf(db.users, u, q); })) return fail('role');
+    if (fxT.some(function (q) { var y = finVLast(db, q); return y && y.dossier; })) return fail('stored');
+    if (d.photo) { x = saveFile(d.photo, 'receipt-' + r.id + '-' + (r.rcpts.length + 1)); if (!x) return fail('photo'); }
+    fxT.forEach(function (q) {
+      var n = (q.items || []).length, gone = q.rcpts.filter(function (y) { return y.file === d.file; });
+      if (d.photo) { gone.forEach(function (y) { y.file = x; y.by = u.name; y.at = nowIso; }); if (q.rcptFile === d.file) q.rcptFile = x; touched(q, 'Receipt changed', ''); return; }
+      q.rcpts = q.rcpts.filter(function (y) { return y.file !== d.file; });
+      var end = q.rcpts[q.rcpts.length - 1]; q.rcptFile = end ? end.file : ''; q.rcptBy = end ? end.by : ''; q.rcptAt = end ? end.at : '';
+      var has = function (L, i) { return L.some(function (y) { return !y.items || !y.items.length || y.items.indexOf(i) >= 0; }); }, all = q.rcpts.length > 0;
+      if (n) {
+        if (!Array.isArray(q.rcItems) || q.rcItems.length !== n) q.rcItems = q.items.map(function () { return !!q.receipt; });
+        q.rcItems = q.rcItems.map(function (b, i) { return b && (!has(gone, i) || has(q.rcpts, i)); }); all = q.rcItems.every(function (b) { return b; });
+      }
+      touched(q, 'Receipt removed', '');
+      if (!q.receipt || all) return;
+      q.receipt = false; q.receiptBy = ''; q.receiptAt = ''; delete q.receiptTick;
+      finVParts(db, q.id).forEach(function (y) { y.v.lines.forEach(function (l) { if (l.id === q.id) l.receipt = false; }); bump(y.v); });
     });
     return { ok: true };
   }
