@@ -784,6 +784,7 @@ function finItems(list, rich, open) {
       a = q * p; it.what = w; it.qty = q; it.price = p;
       if (finText(x.unit, 12)) it.unit = finText(x.unit, 12);
       if (x.stock !== '' && x.stock != null) { var st = Number(x.stock); if (!(st >= 0 && st <= 1000000)) return null; it.stock = Math.round(st * 100) / 100; }
+      if (finEatKey(x.eat)) it.eat = finEatKey(x.eat);
     }
     if (!(a > 0) || a > 100000000) return null;
     finWhyLine(x, it);
@@ -791,6 +792,42 @@ function finItems(list, rich, open) {
     out.push(it);
   }
   return { items: out, sum: Math.round(sum * 100) / 100 };
+}
+/* ---------- beta 1.72: the delivery notes of CYP EAT (Mauro, 2/1/2027: "voglio integrazione e coordinamento tra fin e eat, auto updates") ----------
+   CYP EAT keeps the delivery notes of the canteens. CYP FIN only reads them: how much of each food is on the notes of a month, and the numbers of
+   the notes not saved yet. An item of a request taken from the notes keeps the month and the food in it.eat ("2026-12|prk"), so the two apps
+   count the same thing. [food of CYP EAT, name, budget line, unit of the request]. Beans, vegetables and charcoal have no delivery notes */
+var FIN_EAT_FROM = '2026-12';
+var FIN_EAT = [['prk', 'Pork', 'CAN-02', 'kg'], ['chk', 'Chickens', 'CAN-03', 'items'], ['egg', 'Eggs', 'CAN-04', 'trays'], ['fsh', 'Fish', 'CAN-05', 'kg'], ['sau', 'Sausages', 'CAN-06', 'items'], ['mm', 'Mealie meal', 'CAN-01', 'bags']];
+function finEatOf(k) { for (var i = 0; i < FIN_EAT.length; i++) if (FIN_EAT[i][0] === k) return FIN_EAT[i]; return null; }
+function finEatKey(x) { var t = String(x || ''); return /^\d{4}-(0[1-9]|1[0-2])\|[a-z]{2,3}$/.test(t) && finEatOf(t.slice(8)) ? t : ''; }
+function finEatSees(u) { return !!u && (finSeesAll(u) || finAsks(u, 'CAN')); }
+/* the database of CYP EAT in a few numbers: { months: { ym: { n: notes, last: day of the last one, q: { food: quantity } } }, gaps: [{ no, ym }] }.
+   This month and the three before. No names. A donation has no cost, a note taken away counts nowhere (its number is not missing) */
+function finEatSum(eat, today) {
+  var now = String(today).slice(0, 7), y = Number(now.slice(0, 4)), m = Number(now.slice(5)) - 3, out = { months: {}, gaps: [] }, nos = {}, L = [], i, j; if (m < 1) { m += 12; y--; }
+  var from = y + '-' + (m < 10 ? '0' : '') + m; if (from < FIN_EAT_FROM) from = FIN_EAT_FROM;
+  ((eat && eat.entries) || []).forEach(function (e) {
+    var d = e.data || {}; if (e.del || e.type !== 'note' || (d.gift != null && d.gift !== '')) return;
+    var no = Number(d.no), ym = String(e.date).slice(0, 7); if (no > 0 && !nos[no]) { nos[no] = ym; L.push(no); }
+    if (d.off || ym < from || ym > now) return;
+    var o = out.months[ym] || (out.months[ym] = { n: 0, last: '', q: {} }); o.n++; if (e.date > o.last) o.last = e.date;
+    FIN_EAT.forEach(function (f) { var q = Number((d.q || {})[f[0]]); if (q > 0) o.q[f[0]] = Math.round(((o.q[f[0]] || 0) + q) * 100) / 100; });
+  });
+  L.sort(function (a, b) { return a - b; });
+  /* numbers less than 50 apart are one booklet, as in CYP EAT; a missing note is of the month of the note before it */
+  for (i = 1; i < L.length; i++) if (L[i] - L[i - 1] < 50) for (j = L[i - 1] + 1; j < L[i]; j++) if (nos[L[i - 1]] >= from) out.gaps.push({ no: j, ym: nos[L[i - 1]] });
+  return out;
+}
+/* how much of a food of a month the requests ask for (a lower quantity recommended in the review counts), and which requests */
+function finEatAsked(list, key, skip) {
+  var out = { q: 0, reqs: [] };
+  (list || []).forEach(function (r) {
+    if (r.id === skip || (r.draft && r.status === 'To revise') || r.status === 'Cancelled' || r.status === 'Not approved') return;
+    var q = 0; (r.items || []).forEach(function (it, i) { if (it.eat === key) q += r.rvItems && r.rvItems[i] ? r.rvItems[i].qty : it.qty; });
+    if (q > 0) { out.q = Math.round((out.q + q) * 100) / 100; out.reqs.push(r); }
+  });
+  return out;
 }
 /* a request with items: the one budget line they share, or how many lines they touch */
 function finItemLine(b, d) {
@@ -811,6 +848,7 @@ function finDraftItems(list) {
     it = { line: String(x.line || ''), lineName: x.line ? finText(x.lineName, 120) : '', amount: Math.round(q * p * 100) / 100, what: finText(x.what, 120), qty: q, price: p };
     if (finText(x.unit, 12)) it.unit = finText(x.unit, 12);
     if (x.stock !== '' && x.stock != null && Number(x.stock) >= 0) it.stock = Math.round(Number(x.stock) * 100) / 100;
+    if (finEatKey(x.eat)) it.eat = finEatKey(x.eat);
     finWhyLine(x, it); sum += it.amount; out.push(it);
   }
   return { items: out, sum: Math.round(sum * 100) / 100 };
@@ -2526,6 +2564,8 @@ function finHandle(req, store) {
   }
 
   if (a === 'login') { if (dirty) store.save(db, { requests: [], audit: [] }); return { ok: true, me: finMe(u), now: now }; }
+  /* beta 1.72: the delivery notes of CYP EAT, in numbers; null when this database is not next to the one of CYP EAT */
+  if (a === 'eat') { if (!finEatSees(u)) return { ok: false, error: 'role' }; return { ok: true, eat: store.eat ? store.eat(finToday(now)) : null }; }
   if (a === 'file_get') {
     var owner = null;
     for (i = 0; i < db.requests.length; i++) if (finQuotes(db.requests[i]).indexOf(req.id) >= 0 || db.requests[i].receiptFile === req.id || db.requests[i].docFile === req.id || db.requests[i].rcptFile === req.id) owner = db.requests[i];
@@ -2754,8 +2794,40 @@ function store_(look) {
       } catch (e) { console.error('rates: ' + e); }
       return null;
     },
+    eat: eat_,
     getFile: function (id) { var b = DriveApp.getFileById(id).getBlob(); return { mime: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }; }
   };
+}
+/* beta 1.72 (Mauro, 2/1/2027): the delivery notes of CYP EAT. The two databases are in the Drive of the same account: this script only reads the
+   file of CYP EAT, and counts again only when that file or the price list has changed. The file is found by its name in the folder "CYP EAT".
+   Prices: column G of "Order and cost" in the sheet "Canteen plan"; its ID is written once in the script property planId. */
+var EAT_CACHE_ = 'finEat1';
+function eatFile_() {
+  var P = props_(), id = P.getProperty('eatId'), f = null, best = null, d, it;
+  if (id) { try { f = DriveApp.getFileById(id); if (!f.isTrashed()) return f; } catch (e) {} }
+  d = DriveApp.getFoldersByName('CYP EAT');
+  while (d.hasNext()) { it = d.next().getFilesByName('cyp-eat-database.json'); while (it.hasNext()) { f = it.next(); if (!f.isTrashed() && (!best || f.getLastUpdated() > best.getLastUpdated())) best = f; } }
+  if (best) P.setProperty('eatId', best.getId());
+  return best;
+}
+function eatPrices_(id) {
+  var v = SpreadsheetApp.openById(id).getSheetByName('Order and cost').getRange('A5:G20').getValues(), o = {}, N = { pork: 'prk', chicken: 'chk', eggs: 'egg', fish: 'fsh', sausages: 'sau', 'mealie meal': 'mm' };
+  v.forEach(function (x) { var k = N[String(x[0]).trim().toLowerCase()]; if (k && Number(x[6]) > 0) o[k] = Number(x[6]); });
+  return o;
+}
+function eat_(today) {
+  try {
+    var f = eatFile_(); if (!f) return null;
+    var pid = props_().getProperty('planId'), pm = '', c = cache_(), hit = null, o;
+    if (pid) { try { pm = DriveApp.getFileById(pid).getLastUpdated().getTime(); } catch (e) { pid = ''; } }
+    var mark = [today, f.getId(), f.getLastUpdated().getTime(), pm].join('|');
+    try { hit = JSON.parse(c.get(EAT_CACHE_) || 'null'); } catch (e) {}
+    if (hit && hit.mark === mark) return hit.eat;
+    o = finEatSum(JSON.parse(f.getBlob().getDataAsString('UTF-8')), today); o.prices = {};
+    if (pid) { try { o.prices = eatPrices_(pid); } catch (e) { console.error('prices: ' + e); } }
+    try { c.put(EAT_CACHE_, JSON.stringify({ mark: mark, eat: o }), 21600); } catch (e) {}
+    return o;
+  } catch (e) { console.error('eat: ' + e); return null; }
 }
 function reply_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function doPost(e) {
@@ -2774,7 +2846,7 @@ function doPost(e) {
       return reply_({ ok: true, rows: flush_(store_()) });
     }
     /* to look needs no lock; one phone at a time only for a change, so two changes never overwrite each other */
-    if (a === 'hello' || a === 'file_get' || a === 'login' || a === 'who' || a === 'gsignin' || a === 'gstart' || (a === 'sync' && !n)) {
+    if (a === 'hello' || a === 'file_get' || a === 'login' || a === 'who' || a === 'gsignin' || a === 'gstart' || a === 'eat' || (a === 'sync' && !n)) {
       try { res = finHandle(req, store_(true)); if (a === 'sync' && LOADED_) { try { if (!cache_().get(REV_)) revPut_(LOADED_); } catch (y) {} } } catch (x) { if (x !== NEED_LOCK_) throw x; res = null; }
     }
     if (!res) { lock = LockService.getScriptLock(); lock.waitLock(25000); res = finHandle(req, store_()); }
